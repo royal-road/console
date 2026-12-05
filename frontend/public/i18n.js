@@ -15,6 +15,8 @@ const language = params.get('lng');
 
 let resolvedLoading;
 
+const reportedMissingKeys = new Set();
+
 export const loading = new Promise((resolve) => {
   resolvedLoading = resolve;
 });
@@ -91,6 +93,12 @@ export const init = () => {
       saveMissing: true,
       missingKeyHandler: function (lng, ns, key) {
         const formattedMessage = `Missing i18n key "${key}" in namespace "${ns}" and language "${lng}".`;
+        // Royal Road: a missing key in a plugin's catalog (COO's monitoring-console-plugin has no
+        // "Dashboards (Perses)") is reported on every render of the nav; report each one once.
+        if (reportedMissingKeys.has(formattedMessage)) {
+          return;
+        }
+        reportedMissingKeys.add(formattedMessage);
         addTestError(formattedMessage);
         // eslint-disable-next-line no-console
         console.error(formattedMessage);
