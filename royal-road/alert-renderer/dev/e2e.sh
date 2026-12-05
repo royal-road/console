@@ -44,8 +44,21 @@ expect healthz 200 "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18
 n=0
 for p in "$here"/../testdata/payloads/*.json; do
 	n=$((n + 1))
-	expect "$(basename "$p")" 200 "$(post 18901 "$p")"
-	expect "$(basename "$p") has a message" true "$([ -s "$capture/$n/payload_json.json" ] && echo true || echo false)"
+	base=$(basename "$p")
+	expect "$base" 200 "$(post 18901 "$p")"
+	expect "$base has a message" true "$([ -s "$capture/$n/payload_json.json" ] && echo true || echo false)"
+	case "$base" in
+		gpustack-firing.json)
+			expect "$base title links to Observe Alerts" 1 "$(grep -c '"url":"https://console.example.com/observe/alerts?focus=alert:GPUStackModelUnderReplicated' "$capture/$n/payload_json.json" || true)"
+			expect "$base includes Observe Alerts and Metrics" 1 "$(grep -c 'Open in Observe › Alerts.*Open the query in Metrics' "$capture/$n/payload_json.json" || true)"
+			;;
+		pvc-near-full-firing.json)
+			expect "$base title links to PVC page" 1 "$(grep -c '"url":"https://console.example.com/k8s/ns/openshift-monitoring/persistentvolumeclaims/vmselect-cachedir-vmselect-vm-victoria-metrics-k8s-stack-0"' "$capture/$n/payload_json.json" || true)"
+			;;
+		sentry-crashloop-group.json)
+			expect "$base title links to Observe Alerts" 1 "$(grep -c '"url":"https://console.example.com/observe/alerts?ns=sentry&focus=alert:SentryConsumerCrashLooping' "$capture/$n/payload_json.json" || true)"
+			;;
+	esac
 done
 expect "ingress chart attached" PNG "$(dd if="$capture/4/chart-0.png" bs=1 skip=1 count=3 2>/dev/null)"
 

@@ -145,23 +145,70 @@ pub fn workload(labels: &Labels) -> Option<Workload<'_>> {
     })
 }
 
+/// Where an alert's subject lives in the console.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Target<'a> {
+    /// A workload with an Observe tab (`deployments`, `statefulsets`, `daemonsets`, `pods`).
+    Workload(Workload<'a>),
+    /// A namespaced resource without an Observe tab (`cronjobs`, `persistentvolumeclaims`).
+    Resource { plural: &'static str, kind: &'static str, namespace: &'a str, name: &'a str },
+    /// A cluster node, linking to its Hardware tab.
+    Node(&'a str),
+    /// A namespace with no more specific workload, resource, or node label.
+    Namespace(&'a str),
+    /// Cluster-wide alert with no workload, resource, node, or namespace.
+    Cluster,
+}
+
+pub fn target(labels: &Labels) -> Target<'_> {
+    if let Some(w) = workload(labels) {
+        return Target::Workload(w);
+    }
+    let namespace = labels.get("namespace").filter(|v| !v.is_empty()).map(String::as_str);
+    if let Some(namespace) = namespace {
+        const RESOURCES: &[(&str, &str, &str)] =
+            &[("cronjob", "cronjobs", "CronJob"), ("persistentvolumeclaim", "persistentvolumeclaims", "PVC")];
+        if let Some((plural, kind, name)) = RESOURCES.iter().find_map(|(label, plural, kind)| {
+            let name = labels.get(*label).filter(|v| !v.is_empty())?;
+            Some((*plural, *kind, name.as_str()))
+        }) {
+            return Target::Resource { plural, kind, namespace, name };
+        }
+    }
+    if let Some(node) = labels.get("node").filter(|v| !v.is_empty()) {
+        return Target::Node(node.as_str());
+    }
+    if let Some(namespace) = namespace {
+        return Target::Namespace(namespace);
+    }
+    Target::Cluster
+}
+
 const OBSERVE_LEAD_MS: Millis = 30 * 60_000;
 
-/// Where "Investigate" goes: observe-plugin's deep link, from 30 minutes
-/// before the alert started. A resolved alert gets a closed window that ends
-/// 30 minutes after it did, so the link still shows the incident later.
+/// Where "Investigate" goes: observe-plugin's deep link (from 30 minutes
+/// before the alert started, closing 30 minutes after it resolved), or the
+/// resource page when the alert is about a CronJob, PVC, or Node.
 ///
-/// The workload's Observe tab when the labels name one, else the namespace's
-/// Observe tab, else Observe › Overview for the same window.
+/// Precedence: workload Observe tab → CronJob/PVC resource page → Node
+/// Hardware tab → namespace Observe tab → Observe › Alerts focused on the rule.
 pub fn console_link(console: &str, alert: &Alert) -> String {
     let console = console.trim_end_matches('/');
     let focus = format!("focus=alert:{}", enc(alert.alertname()));
-    let mut url = if let Some(w) = workload(&alert.labels) {
-        format!("{console}/k8s/ns/{}/{}/{}/observe?{focus}", enc(w.namespace), w.plural, enc(w.name))
-    } else if let Some(ns) = alert.labels.get("namespace").filter(|v| !v.is_empty()) {
-        format!("{console}/k8s/cluster/namespaces/{}/observe?{focus}", enc(ns))
-    } else {
-        format!("{console}/observe/overview?")
+    let mut url = match target(&alert.labels) {
+        Target::Workload(w) => {
+            format!("{console}/k8s/ns/{}/{}/{}/observe?{focus}", enc(w.namespace), w.plural, enc(w.name))
+        }
+        Target::Resource { plural, namespace, name, .. } => {
+            return format!("{console}/k8s/ns/{}/{plural}/{}", enc(namespace), enc(name));
+        }
+        Target::Node(node) => {
+            return format!("{console}/k8s/cluster/nodes/{}/hardware", enc(node));
+        }
+        Target::Namespace(ns) => {
+            format!("{console}/k8s/cluster/namespaces/{}/observe?{focus}", enc(ns))
+        }
+        Target::Cluster => return alerts_link(console, &[alert]),
     };
     if let Some(window) = observe_window(&[alert]) {
         if !url.ends_with('?') {
@@ -201,7 +248,8 @@ pub fn alerts_link(console: &str, alerts: &[&Alert]) -> String {
         query.push(format!("focus=alert:{}", enc(a.alertname())));
     }
     query.extend(observe_window(alerts));
-    format!("{}/observe/alerts?{}", console.trim_end_matches('/'), query.join("&"))
+    let base = format!("{}/observe/alerts", console.trim_end_matches('/'));
+    if query.is_empty() { base } else { format!("{base}?{}", query.join("&")) }
 }
 
 /// A new silence matching the rule's name and, when its alerts share one, the
@@ -357,14 +405,53 @@ mod tests {
     }
 
     #[test]
-    fn without_a_namespace_observe_overview() {
+    fn without_a_namespace_observe_alerts() {
         let a = alert(
             r#"{"status":"firing","startsAt":"2026-11-24T14:40:00Z",
                 "labels":{"alertname":"NodeFilesystemSpaceFillingUp","instance":"192.0.2.1:9100"}}"#,
         );
-        assert_eq!(console_link("https://c", &a), "https://c/observe/overview?from=1795529400000&to=now");
+        assert_eq!(
+            console_link("https://c", &a),
+            "https://c/observe/alerts?focus=alert:NodeFilesystemSpaceFillingUp&from=1795529400000&to=now"
+        );
         let a = alert(r#"{"status":"firing","labels":{"alertname":"X"}}"#);
-        assert_eq!(console_link("https://c", &a), "https://c/observe/overview");
+        assert_eq!(console_link("https://c", &a), "https://c/observe/alerts?focus=alert:X");
+    }
+
+    #[test]
+    fn node_cronjob_and_pvc_alerts_link_to_resource_pages() {
+        // Node alert (with or without namespace) maps to Node Hardware.
+        let node_only = alert(
+            r#"{"status":"firing","startsAt":"2026-11-24T14:40:00Z",
+                "labels":{"alertname":"NodeFilesystemSpaceFillingUp","node":"worker-1"}}"#,
+        );
+        assert_eq!(console_link("https://c", &node_only), "https://c/k8s/cluster/nodes/worker-1/hardware");
+        let node_with_ns = alert(
+            r#"{"status":"firing","startsAt":"2026-11-24T14:40:00Z",
+                "labels":{"alertname":"NodeHighCPU","namespace":"openshift-monitoring","node":"worker-1"}}"#,
+        );
+        assert_eq!(console_link("https://c", &node_with_ns), "https://c/k8s/cluster/nodes/worker-1/hardware");
+
+        // PVC alert beats both node and namespace labels.
+        let pvc = alert(
+            r#"{"status":"firing","startsAt":"2026-12-05T12:38:30Z",
+                "labels":{"alertname":"PersistentVolumeUsageNearFull","namespace":"openshift-monitoring",
+                          "persistentvolumeclaim":"vmselect-data-0","node":"new-master2"}}"#,
+        );
+        assert_eq!(
+            console_link("https://c", &pvc),
+            "https://c/k8s/ns/openshift-monitoring/persistentvolumeclaims/vmselect-data-0"
+        );
+
+        // Workload label still wins over node, cronjob, and PVC.
+        let pod_on_node = alert(
+            r#"{"status":"firing","startsAt":"2026-11-24T14:40:00Z",
+                "labels":{"alertname":"KubePodCrashLooping","namespace":"sentry","pod":"relay-0","node":"worker-1"}}"#,
+        );
+        assert!(
+            console_link("https://c", &pod_on_node)
+                .starts_with("https://c/k8s/ns/sentry/pods/relay-0/observe?focus=alert:KubePodCrashLooping&")
+        );
     }
 
     /// AbuseDetectorNotSucceeding as it fired in production: kube-state-metrics'
@@ -382,9 +469,7 @@ mod tests {
         let (id, folded) = classify(&a.labels);
         assert_eq!(id, [("namespace", "abuse-detection"), ("cronjob", "abuse-detector")]);
         assert!(folded.contains(&("pod", "kube-state-metrics-79bc4974d-5f5qv")));
-        assert!(console_link("https://c", &a).starts_with(
-            "https://c/k8s/cluster/namespaces/abuse-detection/observe?focus=alert:AbuseDetectorNotSucceeding&"
-        ));
+        assert_eq!(console_link("https://c", &a), "https://c/k8s/ns/abuse-detection/cronjobs/abuse-detector");
         // A deployment label still wins over the exporter's pod.
         let l = labels(&[
             ("namespace", "sentry"),

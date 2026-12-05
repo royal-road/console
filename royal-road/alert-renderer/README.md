@@ -115,26 +115,33 @@ says why.
 
 ## Links
 
-The embed's title and **Open the query in Metrics** open Observe › Metrics
-with the rule's expression over the chart's time range:
+The embed's title leads directly to Observe (or the subject's resource page):
+the single-alert link below for one alert, and **Observe › Alerts** for a
+grouped alert. **Open the query in Metrics** is always included as a secondary
+action link whenever the rule's expression is known and the URL fits within
+2000 characters:
 `/monitoring/query-browser?query0=<expression>&from=<ms>&to=<ms>` (the window
-parameters come from monitoring-plugin patch 0003). Every rule with a known
-expression gets this link, including rules with several alerts. When the rule
-can't be fetched, or the link would be longer than 2000 characters, the title
-falls back to the Investigate link below.
+parameters come from monitoring-plugin patch 0003).
 
-**Investigate** opens the console for a single alert:
+For a single alert, the primary link is:
 - **With `namespace` and a workload label** (`deployment`, `statefulset`,
   `daemonset`, their OTel `k8s_*_name` forms, or `pod`): the workload's
   Observe tab, `/k8s/ns/<ns>/<plural>/<name>/observe?focus=alert:<alertname>&from=<start − 30 min>&to=now`.
   For a resolved alert, `to` is 30 minutes after it ended instead of `now`, so
   the link still shows the incident later.
-- **With `namespace` only** (an Ingress, a CronJob, a PVC): the namespace's
-  Observe tab, `/k8s/cluster/namespaces/<ns>/observe?focus=alert:<alertname>&from=…&to=…`.
-- **Otherwise** (nodes, cluster services): Observe › Overview,
-  `/observe/overview?from=…&to=…`, only when there is no Metrics link.
+- **With `namespace` and `cronjob` or `persistentvolumeclaim`** (when no
+  workload label is present): the resource page,
+  `/k8s/ns/<ns>/cronjobs/<name>` or
+  `/k8s/ns/<ns>/persistentvolumeclaims/<name>`.
+- **With `node`** (when no workload, CronJob, or PVC label is present): the
+  node's Hardware tab, `/k8s/cluster/nodes/<node>/hardware`.
+- **With `namespace` only** (for example an Ingress): the namespace's Observe
+  tab, `/k8s/cluster/namespaces/<ns>/observe?focus=alert:<alertname>&from=…&to=…`.
+- **Cluster-wide** (none of the above): **Open in Observe › Alerts**,
+  `/observe/alerts?focus=alert:<alertname>&from=…&to=…` (always included, even
+  when a Metrics query exists).
 
-**Open in Observe › Alerts** (a rule with several alerts) opens
+**Open in Observe › Alerts** (for a rule with several alerts) opens
 `/observe/alerts?ns=<ns>&focus=alert:<alertname>&from=<first start − 30 min>&to=now`,
 with `ns` only when every alert has the same namespace and, once all have
 ended, `to` 30 minutes after the last end.

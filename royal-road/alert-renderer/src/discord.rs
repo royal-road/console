@@ -124,31 +124,28 @@ fn common<'a>(s: &Section<'a>) -> Vec<(&'a str, &'a str)> {
 }
 
 fn link_text(a: &Alert) -> String {
-    match (labels::workload(&a.labels), a.labels.get("namespace").filter(|n| !n.is_empty())) {
-        (Some(w), _) => format!("Investigate {} in Observe", escape(w.name)),
-        (None, Some(ns)) => format!("Investigate namespace {} in Observe", escape(ns)),
-        (None, None) => "Open Observe › Overview".to_string(),
+    match labels::target(&a.labels) {
+        labels::Target::Workload(w) => format!("Investigate {} in Observe", escape(w.name)),
+        labels::Target::Resource { kind, name, .. } => format!("Inspect {kind} {}", escape(name)),
+        labels::Target::Node(node) => format!("Inspect node {} hardware", escape(node)),
+        labels::Target::Namespace(ns) => format!("Investigate namespace {} in Observe", escape(ns)),
+        labels::Target::Cluster => "Open in Observe › Alerts".to_string(),
     }
 }
 
-/// Metrics with the rule's query first. For one alert, its Observe tab too
-/// (Observe › Overview only when there is no query to open); for several,
-/// Observe › Alerts over their window. Then a silence while any fire, and the
-/// runbook.
+/// Observe / resource link first (matching the title): for one alert, its
+/// Observe tab, resource page, or Observe › Alerts (always shown for
+/// cluster-wide alerts even when a Metrics query exists); for several,
+/// Observe › Alerts over their window. Then the rule's query in Metrics as a
+/// secondary action, a silence while any fire, and the runbook.
 fn links(s: &Section, console: &str) -> String {
     let mut out = Vec::new();
+    match s.alerts.as_slice() {
+        [a] => out.push(format!("[{}]({})", link_text(a), labels::console_link(console, a))),
+        alerts => out.push(format!("[Open in Observe › Alerts]({})", labels::alerts_link(console, alerts))),
+    }
     if let Some(m) = &s.metrics {
         out.push(format!("[Open the query in Metrics]({m})"));
-    }
-    match s.alerts.as_slice() {
-        [a] => {
-            let scoped = labels::workload(&a.labels).is_some()
-                || a.labels.get("namespace").is_some_and(|n| !n.is_empty());
-            if scoped || s.metrics.is_none() {
-                out.push(format!("[{}]({})", link_text(a), labels::console_link(console, a)));
-            }
-        }
-        alerts => out.push(format!("[Open in Observe › Alerts]({})", labels::alerts_link(console, alerts))),
     }
     if s.firing() > 0 {
         out.push(format!("[Silence]({})", labels::silence_link(console, &s.alerts)));
@@ -161,9 +158,13 @@ fn links(s: &Section, console: &str) -> String {
     out.join(" · ")
 }
 
-/// Where the title leads: the rule's query in Metrics, else the alert in Observe.
+/// Where the title leads: the alert in Observe (or its resource page) for a
+/// single alert, and Observe › Alerts for grouped alerts.
 fn title_link(s: &Section, console: &str) -> String {
-    s.metrics.clone().unwrap_or_else(|| labels::console_link(console, s.alerts[0]))
+    match s.alerts.as_slice() {
+        [a] => labels::console_link(console, a),
+        alerts => labels::alerts_link(console, alerts),
+    }
 }
 
 fn description(s: &Section, console: &str, budget: usize) -> String {
@@ -492,31 +493,42 @@ mod tests {
     }
 
     #[test]
-    fn metrics_link_leads_title_and_replaces_overview() {
+    fn title_links_to_observe_and_cluster_alert_keeps_alerts_and_metrics() {
         let a = alerts(include_str!("../testdata/payloads/gpustack-firing.json"));
         let mut s = sections(&a);
         let m = "https://console.example.com/monitoring/query-browser?query0=up&from=1&to=2";
         s[0].metrics = Some(m.into());
         let e = &message(&s, CONSOLE, 0)["embeds"][0];
-        assert_eq!(e["url"], m, "the title opens the rule's query");
+        let alerts_url = "https://console.example.com/observe/alerts?focus=alert:GPUStackModelUnderReplicated\
+                          &from=1795481940000&to=now";
+        assert_eq!(e["url"], alerts_url, "the title opens Observe › Alerts for a single cluster-wide alert");
         let d = e["description"].as_str().unwrap();
         assert!(
             d.ends_with(&format!(
-                "[Open the query in Metrics]({m}) · [Silence](https://console.example.com/monitoring/silences/~new\
+                "[Open in Observe › Alerts]({alerts_url}) · [Open the query in Metrics]({m}) · \
+                 [Silence](https://console.example.com/monitoring/silences/~new\
                  ?alertname=GPUStackModelUnderReplicated)"
             )),
             "{d}"
         );
-        assert!(!d.contains("Overview"), "no generic Overview link next to the query: {d}");
     }
 
     #[test]
-    fn metrics_link_keeps_observe_tab_and_lists() {
+    fn title_and_links_for_single_workload_and_grouped_alerts() {
         let a = alerts(&format!(r#"{{"alerts":[{}]}}"#, crashloop("c-1", "firing")));
         let mut s = sections(&a);
         s[0].metrics = Some("https://m".into());
-        let d = message(&s, CONSOLE, 0)["embeds"][0]["description"].as_str().unwrap().to_string();
-        assert!(d.contains("[Open the query in Metrics](https://m) · [Investigate c-1 in Observe]("), "{d}");
+        let e = &message(&s, CONSOLE, 0)["embeds"][0];
+        let workload_url = "https://console.example.com/k8s/ns/sentry/pods/c-1/observe\
+                            ?focus=alert:KubePodCrashLooping&from=1795512600000&to=now";
+        assert_eq!(e["url"], workload_url, "single workload title opens its Observe tab");
+        let d = e["description"].as_str().unwrap();
+        assert!(
+            d.contains(&format!(
+                "[Investigate c-1 in Observe]({workload_url}) · [Open the query in Metrics](https://m)"
+            )),
+            "{d}"
+        );
 
         let a = alerts(&format!(
             r#"{{"alerts":[{},{}]}}"#,
@@ -525,15 +537,50 @@ mod tests {
         ));
         let mut s = sections(&a);
         s[0].metrics = Some("https://m".into());
-        let d = message(&s, CONSOLE, 0)["embeds"][0]["description"].as_str().unwrap().to_string();
+        let e = &message(&s, CONSOLE, 0)["embeds"][0];
+        let group_url = "https://console.example.com/observe/alerts?ns=sentry\
+                         &focus=alert:KubePodCrashLooping&from=1795512600000&to=now";
+        assert_eq!(e["url"], group_url, "grouped alert title opens Observe › Alerts");
+        let d = e["description"].as_str().unwrap();
         assert!(
-            d.ends_with(
-                "\n\n[Open the query in Metrics](https://m) · [Open in Observe › Alerts](https://console.example.com\
-                 /observe/alerts?ns=sentry&focus=alert:KubePodCrashLooping&from=1795512600000&to=now) · \
+            d.ends_with(&format!(
+                "\n\n[Open in Observe › Alerts]({group_url}) · [Open the query in Metrics](https://m) · \
                  [Silence](https://console.example.com/monitoring/silences/~new?alertname=KubePodCrashLooping\
                  &namespace=sentry)"
-            ),
-            "a rule with several alerts gets the query, Observe › Alerts and a silence: {d}"
+            )),
+            "a rule with several alerts gets Observe › Alerts, Metrics and a silence: {d}"
+        );
+    }
+
+    #[test]
+    fn resource_and_node_alerts_link_to_resource_pages() {
+        let pvc = alerts(include_str!("../testdata/payloads/pvc-near-full-firing.json"));
+        let mut s = sections(&pvc);
+        s[0].metrics = Some("https://m".into());
+        let e = &message(&s, CONSOLE, 0)["embeds"][0];
+        let pvc_url = "https://console.example.com/k8s/ns/openshift-monitoring/persistentvolumeclaims/\
+                       vmselect-cachedir-vmselect-vm-victoria-metrics-k8s-stack-0";
+        assert_eq!(e["url"], pvc_url);
+        let d = e["description"].as_str().unwrap();
+        assert!(
+            d.contains(&format!(
+                "[Inspect PVC vmselect-cachedir-vmselect-vm-victoria-metrics-k8s-stack-0]({pvc_url}) · \
+                 [Open the query in Metrics](https://m)"
+            )),
+            "{d}"
+        );
+
+        let node = alerts(
+            r#"{"alerts":[{"status":"firing","labels":{"alertname":"NodeHighCPU","node":"worker-1","severity":"warning"}}]}"#,
+        );
+        let s = sections(&node);
+        let e = &message(&s, CONSOLE, 0)["embeds"][0];
+        assert_eq!(e["url"], "https://console.example.com/k8s/cluster/nodes/worker-1/hardware");
+        assert!(
+            e["description"]
+                .as_str()
+                .unwrap()
+                .contains("[Inspect node worker-1 hardware](https://console.example.com/k8s/cluster/nodes/worker-1/hardware)")
         );
     }
 
@@ -564,7 +611,9 @@ mod tests {
         assert!(
             d.starts_with("**GPUStack model qwen38-sglang-tp2-stable1 is under-replicated (0 running)**\n")
         );
-        assert!(d.contains("[Open Observe › Overview](https://console.example.com/observe/overview?from="));
+        assert!(d.contains(
+            "[Open in Observe › Alerts](https://console.example.com/observe/alerts?focus=alert:GPUStackModelUnderReplicated&from="
+        ));
         let names: Vec<&str> =
             e["fields"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["Service", "Cluster name", "Model name", "Model id", "Since", "Condition"]);
