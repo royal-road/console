@@ -59,7 +59,7 @@ const renderDrawer = (setNamespace = jest.fn()) =>
               />
             }
           />
-          <Route path="/monitoring/alerts" element={<h1>Alerts</h1>} />
+          <Route path="/observe/alerts" element={<h1>Alerts</h1>} />
         </Routes>
       </ToastProvider>
     </NamespaceContext.Provider>,

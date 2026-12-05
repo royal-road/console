@@ -33,7 +33,7 @@ import type { Alert, AlertAction, ResolvedExtension } from '@console/dynamic-plu
 import { AlertSeverity, isAlertAction, useResolvedExtensions } from '@console/dynamic-plugin-sdk';
 import { useOverlay } from '@console/dynamic-plugin-sdk/src/app/modal-support/useOverlay';
 import * as UIActions from '@console/internal/actions/ui';
-import { alertURL } from '@console/internal/components/monitoring/utils';
+import { OBSERVE_ALERTS_URL, observeAlertURL } from '@console/internal/components/monitoring/utils';
 import { resourcePath } from '@console/internal/components/utils/resource-link';
 import {
   ServiceLevelNotification,
@@ -115,7 +115,7 @@ const AlertEmptyState: FC<AlertEmptyProps> = ({ drawerToggle }) => {
       </EmptyStateBody>
       <EmptyStateFooter>
         <EmptyStateActions>
-          <Link to="/monitoring/alerts" onClick={drawerToggle}>
+          <Link to={OBSERVE_ALERTS_URL} onClick={drawerToggle}>
             {t('View all alerts')}
           </Link>
         </EmptyStateActions>
@@ -288,7 +288,7 @@ export const NotificationDrawer: FC<NotificationDrawerProps> = ({
   };
   const viewAllAlerts = () => {
     setActiveNamespace(ALL_NAMESPACES_KEY);
-    itemOnClick('/monitoring/alerts');
+    itemOnClick(OBSERVE_ALERTS_URL);
   };
 
   const alertActionExtensionsMap = useMemo(
@@ -385,7 +385,7 @@ export const NotificationDrawer: FC<NotificationDrawerProps> = ({
                   // eslint-disable-next-line react/no-array-index-key
                   key={`${i}_${alert.activeAt}`}
                   onClick={() => {
-                    itemOnClick(alertURL(alert, alert.rule.id));
+                    itemOnClick(observeAlertURL(alert));
                   }}
                 >
                   <NotificationDrawerListItemHeader
@@ -446,7 +446,7 @@ export const NotificationDrawer: FC<NotificationDrawerProps> = ({
                 // eslint-disable-next-line react/no-array-index-key
                 key={`${i}_${alert.activeAt}`}
                 onClick={() => {
-                  itemOnClick(alertURL(alert, alert.rule.id));
+                  itemOnClick(observeAlertURL(alert));
                 }}
               >
                 <NotificationDrawerListItemHeader

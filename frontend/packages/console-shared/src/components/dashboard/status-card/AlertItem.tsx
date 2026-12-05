@@ -7,7 +7,7 @@ import type { AlertAction } from '@console/dynamic-plugin-sdk';
 import { isAlertAction, useResolvedExtensions } from '@console/dynamic-plugin-sdk';
 import type { AlertItemProps } from '@console/dynamic-plugin-sdk/src/api/internal-types';
 import { useOverlay } from '@console/dynamic-plugin-sdk/src/app/modal-support/useOverlay';
-import { alertURL } from '@console/internal/components/monitoring/utils';
+import { observeAlertURL } from '@console/internal/components/monitoring/utils';
 import { getAlertActions } from '@console/internal/components/notification-drawer';
 import { LinkifyExternal } from '@console/internal/components/utils/link';
 import { Timestamp } from '@console/shared/src/components/datetime/Timestamp';
@@ -116,7 +116,7 @@ const AlertItem: FC<AlertItemProps> = ({ alert, documentationLink }) => {
           {text}
         </Button>
       ) : (
-        <Link to={alertURL(alert, alert.rule.id)}>{t('View details')}</Link>
+        <Link to={observeAlertURL(alert)}>{t('View details')}</Link>
       )}
     </StatusItem>
   );

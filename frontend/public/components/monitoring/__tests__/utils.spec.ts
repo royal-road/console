@@ -1,4 +1,4 @@
-import { getAlertsAndRules } from '../utils';
+import { getAlertsAndRules, observeAlertURL } from '../utils';
 
 describe('getAlertsAndRules', () => {
   it('treats an alerting rule without `alerts` as having none', () => {
@@ -30,5 +30,22 @@ describe('getAlertsAndRules', () => {
     expect(rules[0].alerts).toEqual([]);
     expect(alerts).toHaveLength(1);
     expect(alerts[0].labels).toEqual({ alertname: 'Firing', severity: 'warning' });
+  });
+});
+
+describe('observeAlertURL', () => {
+  it("opens observe-plugin's Alerts page on the alert, in its namespace", () => {
+    const alert = {
+      labels: { alertname: 'KubePodCrashLooping', namespace: 'royal-road' },
+      rule: { name: 'KubePodCrashLooping' },
+    } as any;
+    expect(observeAlertURL(alert)).toBe(
+      '/observe/alerts?ns=royal-road&focus=alert%3AKubePodCrashLooping',
+    );
+  });
+
+  it('leaves out the namespace of a cluster-wide alert', () => {
+    const alert = { labels: { alertname: 'Watchdog' }, rule: { name: 'Watchdog' } } as any;
+    expect(observeAlertURL(alert)).toBe('/observe/alerts?focus=alert%3AWatchdog');
   });
 });

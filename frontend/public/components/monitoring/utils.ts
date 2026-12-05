@@ -25,6 +25,19 @@ export const labelsToParams = (labels: PrometheusLabels) =>
 export const alertURL = (alert: Alert, ruleID: string) =>
   `${AlertResource.plural}/${ruleID}?${labelsToParams(alert.labels)}`;
 
+// Royal Road: the upstream /monitoring/alerts pages are hidden; alerts live on the observe
+// plugin's page, which takes the namespace and the alert to focus as query parameters.
+export const OBSERVE_ALERTS_URL = '/observe/alerts';
+
+export const observeAlertURL = (alert: Alert) => {
+  const params = new URLSearchParams();
+  if (alert.labels?.namespace) {
+    params.set('ns', alert.labels.namespace);
+  }
+  params.set('focus', `alert:${alert.labels?.alertname ?? alert.rule.name}`);
+  return `${OBSERVE_ALERTS_URL}?${params.toString()}`;
+};
+
 export const getAlertsAndRules = (
   data: PrometheusRulesResponse['data'],
   perspective: PerspectiveType = 'admin',

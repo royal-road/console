@@ -50,7 +50,7 @@ import { ClusterVersionModel } from '../../../../models';
 import type { ClusterVersionKind, K8sKind, ObjectMetadata } from '../../../../module/k8s';
 import { referenceForModel, hasAvailableUpdates } from '../../../../module/k8s';
 import type { RootState } from '../../../../redux';
-import { alertURL } from '../../../monitoring/utils';
+import { alertURL, OBSERVE_ALERTS_URL } from '../../../monitoring/utils';
 import { useK8sWatchResource } from '../../../utils/k8s-watch-hook';
 import {
   OperatorHealthItem,
@@ -120,7 +120,7 @@ export const DashboardAlerts: FC<DashboardAlertsProps> = ({ labelSelector }) => 
         <>
           <Divider />
           <CardFooter>
-            <Link to="/monitoring/alerts" onClick={() => setActiveNamespace(ALL_NAMESPACES_KEY)}>
+            <Link to={OBSERVE_ALERTS_URL} onClick={() => setActiveNamespace(ALL_NAMESPACES_KEY)}>
               {t('View all {{count}} alerts', { count: alerts.length })}
             </Link>
           </CardFooter>
@@ -143,7 +143,7 @@ export const DashboardNamespacedAlerts: FC<DashboardNamespacedAlertsProps> = ({ 
         <>
           <Divider />
           <CardFooter>
-            <Link to="/monitoring/alerts">
+            <Link to={`${OBSERVE_ALERTS_URL}?ns=${encodeURIComponent(namespace)}`}>
               {t('View all {{count}} alerts', { count: namespacedAlerts.length })}
             </Link>
           </CardFooter>
@@ -220,7 +220,7 @@ export const StatusCard = connect<StatusCardProps>(mapStateToProps)(({ k8sModels
           actions: (
             <>
               <Link
-                to="/monitoring/alerts"
+                to={OBSERVE_ALERTS_URL}
                 data-test="status-card-view-alerts"
                 onClick={() => {
                   // Set all namespaces selection so alert list is unfiltered
