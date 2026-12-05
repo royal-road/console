@@ -8,7 +8,12 @@ jest.mock('@console/shared/src/selectors/node', () => ({
 }));
 
 jest.mock('@console/shared/src/components/datetime/Timestamp', () => ({
-  Timestamp: ({ timestamp }: { timestamp: string }) => <span>{timestamp || 'No timestamp'}</span>,
+  Timestamp: ({ timestamp, omitSuffix }: { timestamp: string; omitSuffix?: boolean }) => (
+    <span>
+      {timestamp || 'No timestamp'}
+      {omitSuffix ? ' (duration)' : ''}
+    </span>
+  ),
 }));
 
 const mockGetNodeUptime = getNodeUptime as jest.Mock;
@@ -39,7 +44,7 @@ describe('NodeUptime', () => {
 
     render(<NodeUptime obj={createMockNode()} />);
 
-    expect(screen.getByText('2024-01-15T10:00:00Z')).toBeVisible();
+    expect(screen.getByText('2024-01-15T10:00:00Z (duration)')).toBeVisible();
   });
 
   it('should pass node object to getNodeUptime', () => {
@@ -56,7 +61,7 @@ describe('NodeUptime', () => {
 
     render(<NodeUptime obj={createMockNode()} />);
 
-    expect(screen.getByText('No timestamp')).toBeVisible();
+    expect(screen.getByText('No timestamp (duration)')).toBeVisible();
   });
 
   it('should handle empty string uptime', () => {
@@ -64,7 +69,7 @@ describe('NodeUptime', () => {
 
     render(<NodeUptime obj={createMockNode()} />);
 
-    expect(screen.getByText('No timestamp')).toBeVisible();
+    expect(screen.getByText('No timestamp (duration)')).toBeVisible();
   });
 
   it('should render with different timestamp formats', () => {
@@ -72,6 +77,6 @@ describe('NodeUptime', () => {
 
     render(<NodeUptime obj={createMockNode()} />);
 
-    expect(screen.getByText('2023-12-25T00:00:00Z')).toBeVisible();
+    expect(screen.getByText('2023-12-25T00:00:00Z (duration)')).toBeVisible();
   });
 });
