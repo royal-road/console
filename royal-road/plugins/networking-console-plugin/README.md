@@ -35,12 +35,13 @@ To bump:
 
 ## Patches
 
-Both are candidates for upstream PRs.
+All are candidates for upstream PRs.
 
 | Patch | Problem on plain Kubernetes | Change |
 |---|---|---|
 | `0001-hide-routes-without-route-api.patch` | The Routes nav item and pages are registered unconditionally. Without `route.openshift.io`, the Networking menu offered a Routes link to a page that couldn't list anything. | Adds a `console.flag/model` for `route.openshift.io/v1 Route` (`NETWORKING_CONSOLE_PLUGIN_ROUTE`) and requires it on every Routes extension. On OpenShift the model exists, so nothing changes there. |
 | `0002-link-ingress-pages-by-gvk.patch` | Core 5.0 has no static Ingress model. The plugin's `getResourceURL` used the plain plural, so **Create Ingress** (`/k8s/ns/<ns>/ingresses/~new`) and **Edit Ingress** (`.../ingresses/<name>/yaml`) went to "404: Page Not Found". This also affects OpenShift. | Sets `crd: true` on `IngressModel`, as upstream already does for `MultiNetworkPolicyModel`, so URLs use `networking.k8s.io~v1~Ingress`. |
+| `0003-pluralise-annotations-and-dedupe-ingress-hosts.patch` | The English catalog's plural of `{{count}} annotation` was "annotation", so Ingress details read "11 annotation". An Ingress that splits one host's paths over several rules (ours lists `www.royalroad.com` twice) showed the host twice in the Hosts column, and the rules table keyed rows by service name, so rows sharing a service collided. | Fixes the plural strings, lists each host once, groups the rules table by host (host named on its first row) and keys rows by host and path. |
 
 To write a new patch: clone upstream at `UPSTREAM_COMMIT`, `git apply` the existing patches and commit them, make your change, commit it, and export it with `git format-patch -1 --zero-commit --no-signature`.
 

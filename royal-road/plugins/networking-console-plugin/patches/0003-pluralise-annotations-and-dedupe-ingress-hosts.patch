@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kanadaj <kanadaj@royalroad.com>
+Date: Sat, 5 Dec 2026 11:40:48 +0000
+Subject: [PATCH] Pluralise annotation counts and list each Ingress host once
+
+The English catalog gave "{{count}} annotation" for the plural form, so the
+Ingress details read "11 annotation". An Ingress may split one host's paths
+over several rules; the Hosts column repeated the host, and the rules table
+keyed rows by service name, so rows sharing a service collided. List each host
+once, group the rules table by host and key rows by host and path.
+---
+ .../en/plugin__networking-console-plugin.json |  4 +--
+ .../IngressRulesSection/RulesRow.tsx          |  5 +--
+ .../IngressRulesSection/RulesRows.tsx         | 32 ++++++++++++-------
+ src/views/ingresses/list/utils/utils.ts       | 12 ++++---
+ 4 files changed, 34 insertions(+), 19 deletions(-)
+
+diff --git a/locales/en/plugin__networking-console-plugin.json b/locales/en/plugin__networking-console-plugin.json
+index 2ad5155..3bfc133 100644
+--- a/locales/en/plugin__networking-console-plugin.json
++++ b/locales/en/plugin__networking-console-plugin.json
+@@ -3,7 +3,7 @@
+   " See more details in: <3></3>.": " See more details in: <3></3>.",
+   "(all nodes): ": "(all nodes): ",
+   "{{count}} annotation_one": "{{count}} annotation",
+-  "{{count}} annotation_other": "{{count}} annotation",
++  "{{count}} annotation_other": "{{count}} annotations",
+   "{{kind}} details": "{{kind}} details",
+   "{{kind}} disabled": "{{kind}} disabled",
+   "{{numCores}} cores": "{{numCores}} cores",
+@@ -61,7 +61,7 @@
+   "An error occurred. Please try again.": "An error occurred. Please try again.",
+   "An OpenShift project is an alternative representation of a Kubernetes namespace.": "An OpenShift project is an alternative representation of a Kubernetes namespace.",
+   "annotation_one": "annotation",
+-  "annotation_other": "annotation",
++  "annotation_other": "annotations",
+   "Annotations": "Annotations",
+   "Any namespace": "Any namespace",
+   "Any peer": "Any peer",
+diff --git a/src/views/ingresses/details/tabs/details/components/IngressRulesSection/RulesRow.tsx b/src/views/ingresses/details/tabs/details/components/IngressRulesSection/RulesRow.tsx
+index 4e06d55..4ecda55 100644
+--- a/src/views/ingresses/details/tabs/details/components/IngressRulesSection/RulesRow.tsx
++++ b/src/views/ingresses/details/tabs/details/components/IngressRulesSection/RulesRow.tsx
+@@ -6,14 +6,15 @@ import { Td, Tr } from '@patternfly/react-table';
+ import { IngressPathRule } from '@views/ingresses/details/tabs/details/utils/types';
+ 
+ type RulesRowProps = {
++  hideHost?: boolean;
+   namespace: string;
+   rule: IngressPathRule;
+ };
+ 
+-const RulesRow: FC<RulesRowProps> = ({ namespace, rule }) => {
++const RulesRow: FC<RulesRowProps> = ({ hideHost, namespace, rule }) => {
+   return (
+     <Tr>
+-      <Td className="co-break-word">{rule?.host}</Td>
++      <Td className="co-break-word">{hideHost ? '' : rule?.host}</Td>
+       <Td className="co-break-word">{rule?.path}</Td>
+       <Td className="co-break-word" visibility={['hidden', 'visibleOnMd']}>
+         {rule?.pathType}
+diff --git a/src/views/ingresses/details/tabs/details/components/IngressRulesSection/RulesRows.tsx b/src/views/ingresses/details/tabs/details/components/IngressRulesSection/RulesRows.tsx
+index aa78cb9..3da531a 100644
+--- a/src/views/ingresses/details/tabs/details/components/IngressRulesSection/RulesRows.tsx
++++ b/src/views/ingresses/details/tabs/details/components/IngressRulesSection/RulesRows.tsx
+@@ -25,14 +25,12 @@ const RulesRows: FC<RulesRowsProps> = ({ namespace, spec }) => {
+     const paths = rule?.http?.paths;
+ 
+     if (isEmpty(paths)) {
+-      acc.push([
+-        {
+-          host: rule.host || '*',
+-          path: '*',
+-          serviceName: spec?.defaultBackend?.service?.name,
+-          servicePort: getPort(spec?.defaultBackend?.service),
+-        },
+-      ]);
++      acc.push({
++        host: rule.host || '*',
++        path: '*',
++        serviceName: spec?.defaultBackend?.service?.name,
++        servicePort: getPort(spec?.defaultBackend?.service),
++      });
+       return acc;
+     }
+ 
+@@ -49,11 +47,23 @@ const RulesRows: FC<RulesRowsProps> = ({ namespace, spec }) => {
+     return acc;
+   }, []);
+ 
++  // Rules for the same host may be split over several entries; keep each host's rows together and
++  // name the host once, on its first row.
++  const hostOrder = [...new Set(rules.map((rule) => rule.host))];
++  const sortedRules = [...rules].sort(
++    (a, b) => hostOrder.indexOf(a.host) - hostOrder.indexOf(b.host),
++  );
++
+   return (
+     <Tbody>
+-      {rules.map((rule) => {
+-        return <RulesRow key={rule.serviceName} namespace={namespace} rule={rule} />;
+-      })}
++      {sortedRules.map((rule, index) => (
++        <RulesRow
++          hideHost={index > 0 && sortedRules[index - 1].host === rule.host}
++          key={`${rule.host}|${rule.path}|${rule.pathType}`}
++          namespace={namespace}
++          rule={rule}
++        />
++      ))}
+     </Tbody>
+   );
+ };
+diff --git a/src/views/ingresses/list/utils/utils.ts b/src/views/ingresses/list/utils/utils.ts
+index 0febeb7..afc9510 100644
+--- a/src/views/ingresses/list/utils/utils.ts
++++ b/src/views/ingresses/list/utils/utils.ts
+@@ -4,10 +4,14 @@ import {
+ } from '@kubevirt-ui-ext/kubevirt-api/kubernetes';
+ import { get, isString } from '@utils/utils';
+ 
+-export const ingressValidHosts = (ingress: IoK8sApiNetworkingV1Ingress) =>
+-  get(ingress, 'spec.rules', [])
+-    .map((rule: IoK8sApiNetworkingV1IngressRule) => rule?.host)
+-    .filter(isString);
++// An Ingress may split one host's paths over several rules; list each host once.
++export const ingressValidHosts = (ingress: IoK8sApiNetworkingV1Ingress): string[] => [
++  ...new Set<string>(
++    get(ingress, 'spec.rules', [])
++      .map((rule: IoK8sApiNetworkingV1IngressRule) => rule?.host)
++      .filter(isString),
++  ),
++];
+ 
+ export const getHostsStr = (ingress: IoK8sApiNetworkingV1Ingress) => {
+   const hosts = ingressValidHosts(ingress);
