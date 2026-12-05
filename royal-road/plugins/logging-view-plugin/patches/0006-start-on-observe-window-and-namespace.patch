@@ -6,25 +6,27 @@ MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
-Observe › Logs opened from the menu showed the last hour of every namespace, whatever window and namespace the user had just been looking at on the other Observe pages. Without start/end in the URL, start on the range observe-plugin keeps in sessionStorage (rr-observe.range), and without a query, filter on the namespace selected in the console. Whenever the user changes the time range (or opens a URL with start/end), write the updated window back to rr-observe.range so sibling Observe pages stay in sync.
+Observe › Logs opened from the menu showed the last hour of every namespace, whatever window and namespace the user had just been looking at on the other Observe pages. Without start/end in the URL, start on the range observe-plugin keeps in sessionStorage (rr-observe.range), and without a query, filter on the namespace selected in the console. Normalize relative duration aliases (e.g. 24h->1d, 48h->2d, 7d/168h->1w, 14d->2w) to TimeRangeDropdown's supported preset keys and resolve unsupported relative durations (e.g. 3h, 90m, 30d) to absolute epoch-millisecond custom ranges so TimeRangeDropdown never crashes on an unknown preset. Whenever the user changes the time range (or opens a URL with start/end), write the updated window back to rr-observe.range so sibling Observe pages stay in sync.
 ---
- web/src/__tests__/observe-window.spec.ts |  64 ++++++++++++++
- web/src/hooks/useURLState.ts             |  25 +++++-
- web/src/observe-window.ts                | 101 +++++++++++++++++++++++
- web/src/pages/logs-page.tsx              |  10 ++-
- 4 files changed, 195 insertions(+), 5 deletions(-)
+ web/src/__tests__/observe-window.spec.ts | 142 +++++++++++++++++++
+ web/src/hooks/useURLState.ts             |  75 +++++++---
+ web/src/observe-window.ts                | 168 +++++++++++++++++++++++
+ web/src/pages/logs-page.tsx              |  10 +-
+ 4 files changed, 372 insertions(+), 23 deletions(-)
  create mode 100644 web/src/__tests__/observe-window.spec.ts
  create mode 100644 web/src/observe-window.ts
 
 diff --git a/web/src/__tests__/observe-window.spec.ts b/web/src/__tests__/observe-window.spec.ts
 new file mode 100644
-index 0000000..40e917f
+index 0000000..1cac7d5
 --- /dev/null
 +++ b/web/src/__tests__/observe-window.spec.ts
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,142 @@
 +import {
 +  formatObserveRange,
++  normalizeTimeRange,
 +  OBSERVE_RANGE_STORAGE_KEY,
++  observeRangeToTimeRange,
 +  parseObserveRange,
 +  writeObserveRange,
 +} from '../observe-window';
@@ -32,10 +34,61 @@ index 0000000..40e917f
 +describe('parseObserveRange', () => {
 +  const now = 1_800_000_000_000;
 +
-+  it('keeps a range ending now relative', () => {
-+    expect(parseObserveRange('from=now-6h&to=now', now)).toEqual({
++  it('keeps supported TimeRangeDropdown presets relative', () => {
++    for (const preset of ['5m', '15m', '30m', '1h', '2h', '6h', '12h', '1d', '2d', '1w', '2w']) {
++      expect(parseObserveRange(`from=now-${preset}&to=now`, now)).toEqual({
++        kind: 'relative',
++        duration: preset,
++      });
++    }
++  });
++
++  it('normalizes relative duration aliases to exact TimeRangeDropdown preset keys', () => {
++    expect(parseObserveRange('from=now-300s&to=now', now)).toEqual({
 +      kind: 'relative',
-+      duration: '6h',
++      duration: '5m',
++    });
++    expect(parseObserveRange('from=now-60m&to=now', now)).toEqual({
++      kind: 'relative',
++      duration: '1h',
++    });
++    expect(parseObserveRange('from=now-24h&to=now', now)).toEqual({
++      kind: 'relative',
++      duration: '1d',
++    });
++    expect(parseObserveRange('from=now-48h&to=now', now)).toEqual({
++      kind: 'relative',
++      duration: '2d',
++    });
++    expect(parseObserveRange('from=now-7d&to=now', now)).toEqual({
++      kind: 'relative',
++      duration: '1w',
++    });
++    expect(parseObserveRange('from=now-168h&to=now', now)).toEqual({
++      kind: 'relative',
++      duration: '1w',
++    });
++    expect(parseObserveRange('from=now-14d&to=now', now)).toEqual({
++      kind: 'relative',
++      duration: '2w',
++    });
++  });
++
++  it('converts unsupported relative durations to absolute epoch milliseconds', () => {
++    expect(parseObserveRange('from=now-3h&to=now', now)).toEqual({
++      kind: 'absolute',
++      startMs: now - 3 * 3_600_000,
++      endMs: now,
++    });
++    expect(parseObserveRange('from=now-90m&to=now', now)).toEqual({
++      kind: 'absolute',
++      startMs: now - 90 * 60_000,
++      endMs: now,
++    });
++    expect(parseObserveRange('from=now-30d&to=now', now)).toEqual({
++      kind: 'absolute',
++      startMs: now - 30 * 86_400_000,
++      endMs: now,
 +    });
 +  });
 +
@@ -56,6 +109,27 @@ index 0000000..40e917f
 +    expect(parseObserveRange(null, now)).toBeUndefined();
 +    expect(parseObserveRange('from=yesterday&to=now', now)).toBeUndefined();
 +    expect(parseObserveRange('from=now&to=now-1h', now)).toBeUndefined();
++    expect(parseObserveRange('from=now-0h&to=now', now)).toBeUndefined();
++  });
++});
++
++describe('normalizeTimeRange and observeRangeToTimeRange', () => {
++  const now = 1_800_000_000_000;
++
++  it('maps aliases to preset TimeRange values and non-presets to absolute ms strings', () => {
++    expect(normalizeTimeRange('now-24h', 'now', now)).toEqual({ start: 'now-1d', end: 'now' });
++    expect(normalizeTimeRange('now-7d', 'now', now)).toEqual({ start: 'now-1w', end: 'now' });
++    expect(normalizeTimeRange('now-14d', 'now', now)).toEqual({ start: 'now-2w', end: 'now' });
++    expect(normalizeTimeRange('now-30d', 'now', now)).toEqual({
++      start: String(now - 30 * 86_400_000),
++      end: String(now),
++    });
++    expect(
++      observeRangeToTimeRange({ kind: 'absolute', startMs: now - 10_800_000, endMs: now }),
++    ).toEqual({
++      start: String(now - 10_800_000),
++      end: String(now),
++    });
 +  });
 +});
 +
@@ -64,6 +138,8 @@ index 0000000..40e917f
 +
 +  it('formats relative and absolute ranges', () => {
 +    expect(formatObserveRange({ start: 'now-6h', end: 'now' }, now)).toBe('from=now-6h&to=now');
++    expect(formatObserveRange({ start: 'now-24h', end: 'now' }, now)).toBe('from=now-24h&to=now');
++    expect(formatObserveRange({ start: 'now-30d', end: 'now' }, now)).toBe('from=now-30d&to=now');
 +    expect(
 +      formatObserveRange({ start: 1_700_000_000_000, end: 1_700_003_600_000 }, now),
 +    ).toBe('from=1700000000000&to=1700003600000');
@@ -74,7 +150,9 @@ index 0000000..40e917f
 +
 +  it('rejects reversed or malformed ranges', () => {
 +    expect(formatObserveRange({ start: 'now', end: 'now-1h' }, now)).toBeUndefined();
-+    expect(formatObserveRange({ start: 1_700_003_600_000, end: 1_700_000_000_000 }, now)).toBeUndefined();
++    expect(
++      formatObserveRange({ start: 1_700_003_600_000, end: 1_700_000_000_000 }, now),
++    ).toBeUndefined();
 +    expect(formatObserveRange({ start: 'bogus', end: 'now' }, now)).toBeUndefined();
 +  });
 +
@@ -87,14 +165,25 @@ index 0000000..40e917f
 +  });
 +});
 diff --git a/web/src/hooks/useURLState.ts b/web/src/hooks/useURLState.ts
-index 59d3ee2..f69e3bf 100644
+index 59d3ee2..e6781ed 100644
 --- a/web/src/hooks/useURLState.ts
 +++ b/web/src/hooks/useURLState.ts
-@@ -6,13 +6,14 @@ import { getBrowserTimezone } from '../date-utils';
+@@ -1,4 +1,4 @@
+-import { DependencyList, useEffect, useMemo, useState } from 'react';
++import { DependencyList, useEffect, useMemo, useRef, useState } from 'react';
+ import { useLocation, useNavigate, useSearchParams } from 'react-router';
+ import { filtersFromQuery, queryFromFilters } from '../attribute-filters';
+ import { AttributeList, Filters } from '../components/filters/filter.types';
+@@ -6,13 +6,19 @@ import { getBrowserTimezone } from '../date-utils';
  import { Config, Direction, Schema, SchemaConfig, TimeRange } from '../logs.types';
  import { ResourceLabel, ResourceToStreamLabels } from '../parse-resources';
  import { intervalFromTimeRange } from '../time-range';
-+import { readObserveRange, writeObserveRange } from '../observe-window';
++import {
++  normalizeTimeRange,
++  observeRangeToTimeRange,
++  readObserveRange,
++  writeObserveRange,
++} from '../observe-window';
  import { getSchema } from '../value-utils';
  import { useLogsConfig } from './LogsConfigProvider';
  import { useTranslation } from 'react-i18next';
@@ -106,41 +195,45 @@ index 59d3ee2..f69e3bf 100644
    getAttributes?: ({
      tenant,
      config,
-@@ -57,6 +58,15 @@ export const defaultQueryFromTenant = ({
+@@ -57,6 +63,12 @@ export const defaultQueryFromTenant = ({
    return `{ ${schema === Schema.otel ? logType.otel : logType.viaq}="${tenant}" }${schema === Schema.viaq ? ' | json' : ''}`;
  };
  
 +// Without a window in the URL, start on the range picked last on the console's Observe pages.
 +const observeTimeRange = (): TimeRange | undefined => {
 +  const range = readObserveRange();
-+  if (!range) return undefined;
-+  return range.kind === 'relative'
-+    ? { start: `now-${range.duration}`, end: 'now' }
-+    : { start: String(range.startMs), end: String(range.endMs) };
++  return range ? observeRangeToTimeRange(range) : undefined;
 +};
 +
  const getDirectionValue = (value?: string | null): Direction =>
    value !== null ? (value === 'forward' ? 'forward' : 'backward') : 'backward';
  
-@@ -116,13 +126,16 @@ export const useURLState = ({
+@@ -116,14 +128,19 @@ export const useURLState = ({
    const [areStatsShown, setAreStatsShown] = useState<boolean>(intitalStatsShown);
    const [direction, setDirection] = useState<Direction>(getDirectionValue(initialDirection));
    const [timezone, setTimezone] = useState<string>(initialTimezone);
+-  const [timeRange, setTimeRange] = useState<TimeRange | undefined>(
 +  // Read once per mount: the URL sync below falls back to it whenever the URL has no window,
 +  // so it must keep its identity to avoid refetching on every other URL change.
 +  const [observeRange] = useState(observeTimeRange);
-   const [timeRange, setTimeRange] = useState<TimeRange | undefined>(
++  const lastUrlTimeRangeRef = useRef<{ start: string; end: string } | undefined>(
      initialTimeRangeStart && initialTimeRangeEnd
-       ? {
-           start: initialTimeRangeStart,
-           end: initialTimeRangeEnd,
-         }
--      : undefined,
-+      : observeRange,
+-      ? {
+-          start: initialTimeRangeStart,
+-          end: initialTimeRangeEnd,
+-        }
++      ? { start: initialTimeRangeStart, end: initialTimeRangeEnd }
+       : undefined,
    );
++  const [timeRange, setTimeRange] = useState<TimeRange | undefined>(() =>
++    initialTimeRangeStart && initialTimeRangeEnd
++      ? (normalizeTimeRange(initialTimeRangeStart, initialTimeRangeEnd) ?? observeRange)
++      : observeRange,
++  );
  
    const setQueryInURL = (newQuery: string, replace?: boolean) => {
-@@ -177,6 +190,7 @@ export const useURLState = ({
+     const trimmedQuery = newQuery.trim();
+@@ -177,6 +194,7 @@ export const useURLState = ({
    };
  
    const setTimeRangeInURL = (selectedTimeRange: TimeRange) => {
@@ -148,35 +241,65 @@ index 59d3ee2..f69e3bf 100644
      const newQueryParams = new URLSearchParams(queryParams);
      newQueryParams.set(TIME_RANGE_START, String(selectedTimeRange.start));
      newQueryParams.set(TIME_RANGE_END, String(selectedTimeRange.end));
-@@ -255,9 +269,12 @@ export const useURLState = ({
+@@ -255,24 +273,37 @@ export const useURLState = ({
      setFilters(
        filtersFromQuery({ query: queryValue, attributes: attributes, schema: schemaValue }),
      );
-+    if (timeRangeStartValue && timeRangeEndValue) {
-+      writeObserveRange({ start: timeRangeStartValue, end: timeRangeEndValue });
-+    }
-     setTimeRange((prevTimeRange) => {
-       if (!timeRangeStartValue || !timeRangeEndValue) {
+-    setTimeRange((prevTimeRange) => {
+-      if (!timeRangeStartValue || !timeRangeEndValue) {
 -        return undefined;
-+        return observeRange;
-       }
- 
+-      }
+-
++    if (!timeRangeStartValue || !timeRangeEndValue) {
++      lastUrlTimeRangeRef.current = undefined;
++      setTimeRange(observeRange);
++    } else {
++      writeObserveRange({ start: timeRangeStartValue, end: timeRangeEndValue });
++      const prevUrl = lastUrlTimeRangeRef.current;
        if (
-@@ -272,7 +289,7 @@ export const useURLState = ({
-         end: timeRangeEndValue,
-       };
-     });
+-        prevTimeRange?.start === timeRangeStartValue &&
+-        prevTimeRange?.end === timeRangeEndValue
++        !prevUrl ||
++        prevUrl.start !== timeRangeStartValue ||
++        prevUrl.end !== timeRangeEndValue
+       ) {
+-        return prevTimeRange;
++        const nextTimeRange =
++          normalizeTimeRange(timeRangeStartValue, timeRangeEndValue) ?? observeRange;
++        lastUrlTimeRangeRef.current = {
++          start: timeRangeStartValue,
++          end: timeRangeEndValue,
++        };
++        setTimeRange((prevTimeRange) => {
++          if (
++            prevTimeRange &&
++            nextTimeRange &&
++            prevTimeRange.start === nextTimeRange.start &&
++            prevTimeRange.end === nextTimeRange.end
++          ) {
++            return prevTimeRange;
++          }
++          return nextTimeRange;
++        });
+       }
+-
+-      return {
+-        start: timeRangeStartValue,
+-        end: timeRangeEndValue,
+-      };
+-    });
 -  }, [queryParams, attributes, config?.schema, initialQuery]);
++    }
 +  }, [queryParams, attributes, config?.schema, initialQuery, observeRange]);
  
    return {
      initialQuery,
 diff --git a/web/src/observe-window.ts b/web/src/observe-window.ts
 new file mode 100644
-index 0000000..607d3d0
+index 0000000..b04be49
 --- /dev/null
 +++ b/web/src/observe-window.ts
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,168 @@
 +/*
 + * The console's Observe pages share one time window: observe-plugin keeps the
 + * last range picked in sessionStorage under `rr-observe.range`, as
@@ -184,6 +307,13 @@ index 0000000..607d3d0
 + * milliseconds. A page opened from the menu, with no window in its URL,
 + * starts on that range instead of its own default, and changing the range
 + * writes the new window back so sibling Observe pages stay in sync.
++ *
++ * TimeRangeDropdown only supports a fixed set of relative presets; aliases
++ * such as `24h` (`1d`) or `7d` (`1w`) are normalized by duration to the
++ * matching preset key, and any other relative duration (such as `3h`, `90m`,
++ * or `30d`) is resolved to an absolute epoch-millisecond window so
++ * TimeRangeDropdown renders it as a custom range instead of crashing on an
++ * unknown preset key.
 + */
 +export const OBSERVE_RANGE_STORAGE_KEY = 'rr-observe.range';
 +
@@ -194,25 +324,81 @@ index 0000000..607d3d0
 +  | { kind: 'relative'; duration: string }
 +  | { kind: 'absolute'; startMs: number; endMs: number };
 +
-+const UNIT_MS: Record<string, number> = {
++const UNIT_MS = {
 +  s: 1000,
 +  m: 60_000,
 +  h: 3_600_000,
 +  d: 86_400_000,
 +  w: 604_800_000,
-+};
++} as const;
++
++type DurationUnit = keyof typeof UNIT_MS;
++
++const unitToMs = (unit: string | undefined): number | undefined =>
++  unit && unit in UNIT_MS ? UNIT_MS[unit as DurationUnit] : undefined;
++
++// Exact relative preset keys supported by TimeRangeDropdown (web/src/time-range.ts).
++export const TIME_RANGE_PRESET_BY_MS = new Map<number, string>([
++  [5 * UNIT_MS.m, '5m'],
++  [15 * UNIT_MS.m, '15m'],
++  [30 * UNIT_MS.m, '30m'],
++  [1 * UNIT_MS.h, '1h'],
++  [2 * UNIT_MS.h, '2h'],
++  [6 * UNIT_MS.h, '6h'],
++  [12 * UNIT_MS.h, '12h'],
++  [1 * UNIT_MS.d, '1d'],
++  [2 * UNIT_MS.d, '2d'],
++  [1 * UNIT_MS.w, '1w'],
++  [2 * UNIT_MS.w, '2w'],
++]);
 +
 +const RELATIVE = /^now-(\d+)([smhdw])$/;
 +
 +const resolveRef = (value: string | null, nowMs: number): number | undefined => {
 +  if (!value) return undefined;
-+  if (value === 'now') return nowMs;
-+  const rel = RELATIVE.exec(value);
++  const trimmed = value.trim();
++  if (trimmed === 'now') return nowMs;
++  const rel = RELATIVE.exec(trimmed);
 +  if (rel) {
 +    const n = Number(rel[1]);
-+    return n > 0 ? nowMs - n * UNIT_MS[rel[2]] : undefined;
++    const unitMs = unitToMs(rel[2]);
++    if (n > 0 && unitMs !== undefined) {
++      const resolved = nowMs - n * unitMs;
++      return Number.isFinite(resolved) && resolved > 0 ? resolved : undefined;
++    }
++    return undefined;
 +  }
-+  return /^\d{10,16}$/.test(value) ? Number(value) : undefined;
++  return /^\d{10,16}$/.test(trimmed) ? Number(trimmed) : undefined;
++};
++
++export const parseObserveRangeRefs = (
++  from: string | null | undefined,
++  to: string | null | undefined,
++  nowMs = Date.now(),
++): ObserveRange | undefined => {
++  const fromRef = from?.trim() ?? null;
++  const toRef = to?.trim() ?? null;
++  const rel = fromRef ? RELATIVE.exec(fromRef) : null;
++  if (rel && toRef === 'now') {
++    const n = Number(rel[1]);
++    const unitMs = unitToMs(rel[2]);
++    if (n > 0 && unitMs !== undefined) {
++      const durationMs = n * unitMs;
++      const preset = TIME_RANGE_PRESET_BY_MS.get(durationMs);
++      if (preset) {
++        return { kind: 'relative', duration: preset };
++      }
++      const startMs = nowMs - durationMs;
++      return Number.isFinite(startMs) && startMs > 0 && startMs < nowMs
++        ? { kind: 'absolute', startMs, endMs: nowMs }
++        : undefined;
++    }
++  }
++  const startMs = resolveRef(fromRef, nowMs);
++  const endMs = resolveRef(toRef, nowMs);
++  return startMs !== undefined && endMs !== undefined && startMs > 0 && startMs < endMs
++    ? { kind: 'absolute', startMs, endMs }
++    : undefined;
 +};
 +
 +export const parseObserveRange = (
@@ -221,22 +407,26 @@ index 0000000..607d3d0
 +): ObserveRange | undefined => {
 +  if (!stored) return undefined;
 +  const params = new URLSearchParams(stored);
-+  const from = params.get('from');
-+  const to = params.get('to');
-+  const rel = from ? RELATIVE.exec(from) : null;
-+  if (rel && Number(rel[1]) > 0 && to === 'now') {
-+    return { kind: 'relative', duration: `${rel[1]}${rel[2]}` };
-+  }
-+  const startMs = resolveRef(from, nowMs);
-+  const endMs = resolveRef(to, nowMs);
-+  return startMs !== undefined && endMs !== undefined && startMs < endMs
-+    ? { kind: 'absolute', startMs, endMs }
-+    : undefined;
++  return parseObserveRangeRefs(params.get('from'), params.get('to'), nowMs);
 +};
 +
-+export const readObserveRange = (): ObserveRange | undefined => {
++export const observeRangeToTimeRange = (range: ObserveRange): { start: string; end: string } =>
++  range.kind === 'relative'
++    ? { start: `now-${range.duration}`, end: 'now' }
++    : { start: String(range.startMs), end: String(range.endMs) };
++
++export const normalizeTimeRange = (
++  start: string | null | undefined,
++  end: string | null | undefined,
++  nowMs = Date.now(),
++): { start: string; end: string } | undefined => {
++  const parsed = parseObserveRangeRefs(start, end, nowMs);
++  return parsed ? observeRangeToTimeRange(parsed) : undefined;
++};
++
++export const readObserveRange = (nowMs = Date.now()): ObserveRange | undefined => {
 +  try {
-+    return parseObserveRange(window.sessionStorage.getItem(OBSERVE_RANGE_STORAGE_KEY));
++    return parseObserveRange(window.sessionStorage.getItem(OBSERVE_RANGE_STORAGE_KEY), nowMs);
 +  } catch {
 +    return undefined;
 +  }
