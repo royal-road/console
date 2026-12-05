@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kanadaj <kanadaj@royalroad.com>
+Date: Sat, 5 Dec 2026 11:45:58 +0000
+Subject: [PATCH] Start Logs on the Observe window and namespace
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Observe › Logs opened from the menu showed the last hour of every namespace,
+whatever window and namespace the user had just been looking at on the other
+Observe pages. Without start/end in the URL, start on the range observe-plugin
+keeps in sessionStorage (rr-observe.range), and without a query, filter on the
+namespace selected in the console.
+---
+ web/src/__tests__/observe-window.spec.ts | 31 +++++++++++++
+ web/src/hooks/useURLState.ts             | 16 +++++--
+ web/src/observe-window.ts                | 57 ++++++++++++++++++++++++
+ web/src/pages/logs-page.tsx              | 10 ++++-
+ 4 files changed, 110 insertions(+), 4 deletions(-)
+ create mode 100644 web/src/__tests__/observe-window.spec.ts
+ create mode 100644 web/src/observe-window.ts
+
+diff --git a/web/src/__tests__/observe-window.spec.ts b/web/src/__tests__/observe-window.spec.ts
+new file mode 100644
+index 0000000..29eb6a9
+--- /dev/null
++++ b/web/src/__tests__/observe-window.spec.ts
+@@ -0,0 +1,31 @@
++import { parseObserveRange } from '../observe-window';
++
++describe('parseObserveRange', () => {
++  const now = 1_800_000_000_000;
++
++  it('keeps a range ending now relative', () => {
++    expect(parseObserveRange('from=now-6h&to=now', now)).toEqual({
++      kind: 'relative',
++      duration: '6h',
++    });
++  });
++
++  it('resolves absolute and offset ranges to epoch milliseconds', () => {
++    expect(parseObserveRange('from=1700000000000&to=1700003600000', now)).toEqual({
++      kind: 'absolute',
++      startMs: 1_700_000_000_000,
++      endMs: 1_700_003_600_000,
++    });
++    expect(parseObserveRange('from=now-2h&to=now-1h', now)).toEqual({
++      kind: 'absolute',
++      startMs: now - 7_200_000,
++      endMs: now - 3_600_000,
++    });
++  });
++
++  it('ignores a missing or malformed range', () => {
++    expect(parseObserveRange(null, now)).toBeUndefined();
++    expect(parseObserveRange('from=yesterday&to=now', now)).toBeUndefined();
++    expect(parseObserveRange('from=now&to=now-1h', now)).toBeUndefined();
++  });
++});
+diff --git a/web/src/hooks/useURLState.ts b/web/src/hooks/useURLState.ts
+index 59d3ee2..8ede8ab 100644
+--- a/web/src/hooks/useURLState.ts
++++ b/web/src/hooks/useURLState.ts
+@@ -6,13 +6,14 @@ import { getBrowserTimezone } from '../date-utils';
+ import { Config, Direction, Schema, SchemaConfig, TimeRange } from '../logs.types';
+ import { ResourceLabel, ResourceToStreamLabels } from '../parse-resources';
+ import { intervalFromTimeRange } from '../time-range';
++import { readObserveRange } from '../observe-window';
+ import { getSchema } from '../value-utils';
+ import { useLogsConfig } from './LogsConfigProvider';
+ import { useTranslation } from 'react-i18next';
+ 
+ interface UseURLStateHook {
+   defaultTenant?: string;
+-  getDefaultQuery?({ tenant, schema }: { tenant: string; schema: Schema }): string;
++  getDefaultQuery?({ tenant, schema }: { tenant: string; schema: Schema }): string | undefined;
+   getAttributes?: ({
+     tenant,
+     config,
+@@ -57,6 +58,15 @@ export const defaultQueryFromTenant = ({
+   return `{ ${schema === Schema.otel ? logType.otel : logType.viaq}="${tenant}" }${schema === Schema.viaq ? ' | json' : ''}`;
+ };
+ 
++// Without a window in the URL, start on the range picked last on the console's Observe pages.
++const observeTimeRange = (): TimeRange | undefined => {
++  const range = readObserveRange();
++  if (!range) return undefined;
++  return range.kind === 'relative'
++    ? { start: `now-${range.duration}`, end: 'now' }
++    : { start: String(range.startMs), end: String(range.endMs) };
++};
++
+ const getDirectionValue = (value?: string | null): Direction =>
+   value !== null ? (value === 'forward' ? 'forward' : 'backward') : 'backward';
+ 
+@@ -116,13 +126,13 @@ export const useURLState = ({
+   const [areStatsShown, setAreStatsShown] = useState<boolean>(intitalStatsShown);
+   const [direction, setDirection] = useState<Direction>(getDirectionValue(initialDirection));
+   const [timezone, setTimezone] = useState<string>(initialTimezone);
+-  const [timeRange, setTimeRange] = useState<TimeRange | undefined>(
++  const [timeRange, setTimeRange] = useState<TimeRange | undefined>(() =>
+     initialTimeRangeStart && initialTimeRangeEnd
+       ? {
+           start: initialTimeRangeStart,
+           end: initialTimeRangeEnd,
+         }
+-      : undefined,
++      : observeTimeRange(),
+   );
+ 
+   const setQueryInURL = (newQuery: string, replace?: boolean) => {
+diff --git a/web/src/observe-window.ts b/web/src/observe-window.ts
+new file mode 100644
+index 0000000..1f4c9f0
+--- /dev/null
++++ b/web/src/observe-window.ts
+@@ -0,0 +1,57 @@
++/*
++ * The console's Observe pages share one time window: observe-plugin keeps the
++ * last range picked in sessionStorage under `rr-observe.range`, as
++ * `from=<ref>&to=<ref>` where a ref is `now`, `now-<n><s|m|h|d|w>` or epoch
++ * milliseconds. A page opened from the menu, with no window in its URL,
++ * starts on that range instead of its own default.
++ */
++export const OBSERVE_RANGE_STORAGE_KEY = 'rr-observe.range';
++
++/** The console namespace selector's "All namespaces" value. */
++export const ALL_NAMESPACES_KEY = '#ALL_NS#';
++
++export type ObserveRange =
++  { kind: 'relative'; duration: string } | { kind: 'absolute'; startMs: number; endMs: number };
++
++const UNIT_MS: Record<string, number> = {
++  s: 1000,
++  m: 60_000,
++  h: 3_600_000,
++  d: 86_400_000,
++  w: 604_800_000,
++};
++
++const RELATIVE = /^now-(\d+)([smhdw])$/;
++
++const resolveRef = (value: string | null, nowMs: number): number | undefined => {
++  if (!value) return undefined;
++  if (value === 'now') return nowMs;
++  const rel = RELATIVE.exec(value);
++  if (rel) return nowMs - Number(rel[1]) * UNIT_MS[rel[2]];
++  return /^\d{10,16}$/.test(value) ? Number(value) : undefined;
++};
++
++export const parseObserveRange = (
++  stored: string | null | undefined,
++  nowMs = Date.now(),
++): ObserveRange | undefined => {
++  if (!stored) return undefined;
++  const params = new URLSearchParams(stored);
++  const from = params.get('from');
++  const to = params.get('to');
++  const rel = from ? RELATIVE.exec(from) : null;
++  if (rel && to === 'now') return { kind: 'relative', duration: `${rel[1]}${rel[2]}` };
++  const startMs = resolveRef(from, nowMs);
++  const endMs = resolveRef(to, nowMs);
++  return startMs !== undefined && endMs !== undefined && startMs < endMs
++    ? { kind: 'absolute', startMs, endMs }
++    : undefined;
++};
++
++export const readObserveRange = (): ObserveRange | undefined => {
++  try {
++    return parseObserveRange(window.sessionStorage.getItem(OBSERVE_RANGE_STORAGE_KEY));
++  } catch {
++    return undefined;
++  }
++};
+diff --git a/web/src/pages/logs-page.tsx b/web/src/pages/logs-page.tsx
+index 430ccc9..2470daf 100644
+--- a/web/src/pages/logs-page.tsx
++++ b/web/src/pages/logs-page.tsx
+@@ -9,6 +9,7 @@ import {
+   Tooltip,
+ } from '@patternfly/react-core';
+ import { SyncAltIcon } from '@patternfly/react-icons';
++import { useActiveNamespace } from '@openshift-console/dynamic-plugin-sdk';
+ import { useTranslation } from 'react-i18next';
+ import {
+   availableAttributes,
+@@ -30,7 +31,8 @@ import { downloadCSV } from '../download-csv';
+ import { LogsConfigProvider, useLogsConfig } from '../hooks/LogsConfigProvider';
+ import { useLogs } from '../hooks/useLogs';
+ import { defaultQueryFromTenant, useURLState } from '../hooks/useURLState';
+-import { Direction, isMatrixResult } from '../logs.types';
++import { Direction, isMatrixResult, Schema } from '../logs.types';
++import { ALL_NAMESPACES_KEY } from '../observe-window';
+ import { TestIds } from '../test-ids';
+ import { FC, memo, useEffect, useState } from 'react';
+ 
+@@ -40,6 +42,7 @@ const LogsPage: FC = () => {
+   const [isHistogramVisible, setIsHistogramVisible] = useState(false);
+ 
+   const { config, configLoaded } = useLogsConfig();
++  const [activeNamespace] = useActiveNamespace();
+ 
+   const {
+     histogramData,
+@@ -86,6 +89,11 @@ const LogsPage: FC = () => {
+     attributes,
+   } = useURLState({
+     getAttributes: availableAttributes,
++    // Opened from the menu, start on the namespace selected in the console.
++    getDefaultQuery: ({ schema: initialSchema }) =>
++      initialSchema === Schema.vlogs && activeNamespace && activeNamespace !== ALL_NAMESPACES_KEY
++        ? `{ namespace=${JSON.stringify(activeNamespace)} }`
++        : undefined,
+   });
+ 
+   const handleToggleStreaming = () => {

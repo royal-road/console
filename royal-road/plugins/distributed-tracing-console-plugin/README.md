@@ -45,6 +45,7 @@ To bump:
 | | **Empty state.** "No Tempo instances yet / create a TempoStack" becomes "No trace stores available", because an empty list from the federator means no access. |
 | | **Locale.** The English locale is regenerated with `npm run i18n`. |
 | `0002-place-traces-in-observe-order.patch` | **Menu position.** Observe › Traces gets an anchor: after Logs, else Metrics, Dashboards (Perses) or observe-plugin's Explorer. Upstream has none, so the console placed Traces by plugin load order and it could head the menu. monitoring-plugin's patch 0005 describes the whole menu order. |
+| `0003-start-on-observe-window-and-namespace.patch` | **Shared window.** Observe › Traces opened without `start` starts on the range picked last on the console's Observe pages (observe-plugin keeps it in sessionStorage as `rr-observe.range`) instead of the last 30 minutes, and without `q` it searches the namespace selected in the console (`{ resource.k8s.namespace.name = "<ns>" }`) instead of `{}`. Links that carry a window or a query are unchanged. `web/src/observe-window.ts` has a jest test. |
 
 The source store of each span shows without any patch: it is the resource attribute `federation.store` in the span details panel.
 
