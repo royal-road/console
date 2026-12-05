@@ -10,8 +10,8 @@ bullet and links to the vmalert pod by IP. alert-renderer posts this instead:
   `Resolved: …`. The colour is red for critical, amber for warning, grey for
   anything else, and green when resolved. The severity comes from the rule's own
   `severity` label and is shown above the title with the rule group.
-- **Summary and description** from the annotations, then **Investigate** and
-  **Runbook** (`runbook_url`) links.
+- **Summary and description** from the annotations, then **Investigate**,
+  **Silence** and **Runbook** (`runbook_url`) links.
 - **Identifying labels** as compact inline fields: namespace, workload, pod,
   service, ingress, and the rule's own labels. Of the scrape labels (`job`,
   `instance`, `endpoint`…) only `job` is shown, in the footer. `prometheus`,
@@ -94,6 +94,16 @@ falls back to the Investigate link below.
   Observe tab, `/k8s/cluster/namespaces/<ns>/observe?focus=alert:<alertname>&from=…&to=…`.
 - **Otherwise** (nodes, cluster services): Observe › Overview,
   `/observe/overview?from=…&to=…`, only when there is no Metrics link.
+
+**Open in Observe › Alerts** (a rule with several alerts) opens
+`/observe/alerts?ns=<ns>&focus=alert:<alertname>&from=<first start − 30 min>&to=now`,
+with `ns` only when every alert has the same namespace and, once all have
+ended, `to` 30 minutes after the last end.
+
+**Silence** (while any of the rule's alerts fire) opens a new silence,
+`/monitoring/silences/~new?alertname=<alertname>&namespace=<ns>`, with the
+namespace only when every alert has the same one. monitoring-plugin's form
+turns each parameter into an equality matcher.
 
 kube-state-metrics adds its own `pod`, `container` and `service` to series
 that name no pod (`kube_deployment_*`, `kube_cronjob_*`). When `job` and

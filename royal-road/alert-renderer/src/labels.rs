@@ -163,14 +163,56 @@ pub fn console_link(console: &str, alert: &Alert) -> String {
     } else {
         format!("{console}/observe/overview?")
     };
-    if let Some(from) = alert.starts_ms().map(|t| t - OBSERVE_LEAD_MS) {
-        let to = alert.ended_ms().map_or("now".to_string(), |t| (t + OBSERVE_LEAD_MS).to_string());
+    if let Some(window) = observe_window(&[alert]) {
         if !url.ends_with('?') {
             url.push('&');
         }
-        url.push_str(&format!("from={from}&to={to}"));
+        url.push_str(&window);
     }
     url.trim_end_matches('?').to_string()
+}
+
+/// `from=…&to=…` for observe-plugin: from 30 minutes before the first alert
+/// started to now, or, once every alert has ended, to 30 minutes after the
+/// last one did.
+fn observe_window(alerts: &[&Alert]) -> Option<String> {
+    let from = alerts.iter().filter_map(|a| a.starts_ms()).min()? - OBSERVE_LEAD_MS;
+    let ended = alerts.iter().map(|a| a.ended_ms()).collect::<Option<Vec<_>>>();
+    let to = ended
+        .and_then(|e| e.into_iter().max())
+        .map_or("now".to_string(), |t| (t + OBSERVE_LEAD_MS).to_string());
+    Some(format!("from={from}&to={to}"))
+}
+
+/// The namespace every alert carries, if they share one.
+fn shared_namespace<'a>(alerts: &[&'a Alert]) -> Option<&'a str> {
+    let ns = alerts.first()?.labels.get("namespace").filter(|n| !n.is_empty())?;
+    alerts.iter().all(|a| a.labels.get("namespace") == Some(ns)).then_some(ns.as_str())
+}
+
+/// Observe › Alerts focused on the rule, over its alerts' window, in the
+/// namespace they share.
+pub fn alerts_link(console: &str, alerts: &[&Alert]) -> String {
+    let mut query = Vec::new();
+    if let Some(ns) = shared_namespace(alerts) {
+        query.push(format!("ns={}", enc(ns)));
+    }
+    if let Some(a) = alerts.first() {
+        query.push(format!("focus=alert:{}", enc(a.alertname())));
+    }
+    query.extend(observe_window(alerts));
+    format!("{}/observe/alerts?{}", console.trim_end_matches('/'), query.join("&"))
+}
+
+/// A new silence matching the rule's name and, when its alerts share one, the
+/// namespace. monitoring-plugin's form reads every query parameter as an
+/// equality matcher.
+pub fn silence_link(console: &str, alerts: &[&Alert]) -> String {
+    let mut query = format!("alertname={}", enc(alerts.first().map_or("", |a| a.alertname())));
+    if let Some(ns) = shared_namespace(alerts) {
+        query.push_str(&format!("&namespace={}", enc(ns)));
+    }
+    format!("{}/monitoring/silences/~new?{query}", console.trim_end_matches('/'))
 }
 
 /// Longest Metrics link put in a message; past it the alert links to Observe.
@@ -368,6 +410,36 @@ mod tests {
             console_link("https://c", &a),
             "https://c/k8s/ns/x%20y/pods/p%2F..%2Fq/observe?focus=alert:A%26b"
         );
+    }
+
+    #[test]
+    fn alerts_and_silence_links_for_a_group() {
+        let a = alert(
+            r#"{"status":"firing","startsAt":"2026-11-24T14:40:00Z",
+                "labels":{"alertname":"KubePodCrashLooping","namespace":"sentry","pod":"c-1"}}"#,
+        );
+        let b = alert(
+            r#"{"status":"resolved","startsAt":"2026-11-24T14:30:00Z","endsAt":"2026-11-24T14:50:00Z",
+                "labels":{"alertname":"KubePodCrashLooping","namespace":"sentry","pod":"c-2"}}"#,
+        );
+        assert_eq!(
+            alerts_link("https://c/", &[&a, &b]),
+            "https://c/observe/alerts?ns=sentry&focus=alert:KubePodCrashLooping&from=1795528800000&to=now"
+        );
+        assert_eq!(
+            silence_link("https://c/", &[&a, &b]),
+            "https://c/monitoring/silences/~new?alertname=KubePodCrashLooping&namespace=sentry"
+        );
+        // Every alert ended: the window closes 30 minutes after the last end.
+        assert!(alerts_link("https://c", &[&b]).ends_with("&from=1795528800000&to=1795533600000"));
+        // No shared namespace: neither link names one.
+        let c =
+            alert(r#"{"status":"firing","labels":{"alertname":"KubePodCrashLooping","namespace":"other"}}"#);
+        assert_eq!(
+            silence_link("https://c", &[&a, &c]),
+            "https://c/monitoring/silences/~new?alertname=KubePodCrashLooping"
+        );
+        assert!(alerts_link("https://c", &[&a, &c]).starts_with("https://c/observe/alerts?focus=alert:"));
     }
 
     #[test]

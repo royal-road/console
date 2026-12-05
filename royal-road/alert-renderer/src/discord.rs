@@ -132,21 +132,31 @@ fn link_text(a: &Alert) -> String {
 }
 
 /// Metrics with the rule's query first. For one alert, its Observe tab too
-/// (Observe › Overview only when there is no query to open) and its runbook.
+/// (Observe › Overview only when there is no query to open); for several,
+/// Observe › Alerts over their window. Then a silence while any fire, and the
+/// runbook.
 fn links(s: &Section, console: &str) -> String {
     let mut out = Vec::new();
     if let Some(m) = &s.metrics {
         out.push(format!("[Open the query in Metrics]({m})"));
     }
-    if let [a] = s.alerts.as_slice() {
-        let scoped =
-            labels::workload(&a.labels).is_some() || a.labels.get("namespace").is_some_and(|n| !n.is_empty());
-        if scoped || s.metrics.is_none() {
-            out.push(format!("[{}]({})", link_text(a), labels::console_link(console, a)));
+    match s.alerts.as_slice() {
+        [a] => {
+            let scoped = labels::workload(&a.labels).is_some()
+                || a.labels.get("namespace").is_some_and(|n| !n.is_empty());
+            if scoped || s.metrics.is_none() {
+                out.push(format!("[{}]({})", link_text(a), labels::console_link(console, a)));
+            }
         }
-        if let Some(r) = labels::runbook(a) {
-            out.push(format!("[Runbook]({r})"));
-        }
+        alerts => out.push(format!("[Open in Observe › Alerts]({})", labels::alerts_link(console, alerts))),
+    }
+    if s.firing() > 0 {
+        out.push(format!("[Silence]({})", labels::silence_link(console, &s.alerts)));
+    }
+    if let [a] = s.alerts.as_slice()
+        && let Some(r) = labels::runbook(a)
+    {
+        out.push(format!("[Runbook]({r})"));
     }
     out.join(" · ")
 }
@@ -490,7 +500,13 @@ mod tests {
         let e = &message(&s, CONSOLE, 0)["embeds"][0];
         assert_eq!(e["url"], m, "the title opens the rule's query");
         let d = e["description"].as_str().unwrap();
-        assert!(d.ends_with(&format!("[Open the query in Metrics]({m})")), "{d}");
+        assert!(
+            d.ends_with(&format!(
+                "[Open the query in Metrics]({m}) · [Silence](https://console.example.com/monitoring/silences/~new\
+                 ?alertname=GPUStackModelUnderReplicated)"
+            )),
+            "{d}"
+        );
         assert!(!d.contains("Overview"), "no generic Overview link next to the query: {d}");
     }
 
@@ -511,9 +527,26 @@ mod tests {
         s[0].metrics = Some("https://m".into());
         let d = message(&s, CONSOLE, 0)["embeds"][0]["description"].as_str().unwrap().to_string();
         assert!(
-            d.ends_with("\n\n[Open the query in Metrics](https://m)"),
-            "a rule with several alerts gets the query too: {d}"
+            d.ends_with(
+                "\n\n[Open the query in Metrics](https://m) · [Open in Observe › Alerts](https://console.example.com\
+                 /observe/alerts?ns=sentry&focus=alert:KubePodCrashLooping&from=1795512600000&to=now) · \
+                 [Silence](https://console.example.com/monitoring/silences/~new?alertname=KubePodCrashLooping\
+                 &namespace=sentry)"
+            ),
+            "a rule with several alerts gets the query, Observe › Alerts and a silence: {d}"
         );
+    }
+
+    #[test]
+    fn resolved_alerts_get_no_silence_link() {
+        let a = alerts(&format!(
+            r#"{{"alerts":[{},{}]}}"#,
+            crashloop("c-1", "resolved"),
+            crashloop("c-2", "resolved")
+        ));
+        let d = message(&sections(&a), CONSOLE, 0)["embeds"][0]["description"].as_str().unwrap().to_string();
+        assert!(!d.contains("Silence"), "{d}");
+        assert!(d.contains("/observe/alerts?ns=sentry&focus=alert:KubePodCrashLooping&from=1795512600000&to=1795517400000"), "{d}");
     }
 
     #[test]
