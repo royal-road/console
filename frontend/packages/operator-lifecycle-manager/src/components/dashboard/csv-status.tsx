@@ -10,22 +10,30 @@ import { referenceForModel } from '@console/internal/module/k8s';
 import Status from '@console/shared/src/components/dashboard/status-card/StatusPopup';
 import { ClusterServiceVersionModel } from '../../models';
 import type { ClusterServiceVersionKind } from '../../types';
+import { CSVConditionReason } from '../../types';
 
 import './csv-status.scss';
 
 const ClusterServiceVersionRow: FC<OperatorRowProps<ClusterServiceVersionKind>> = ({
   operatorStatus,
 }) => {
-  const { name, namespace } = operatorStatus.operators[0].metadata;
-  const { displayName } = operatorStatus.operators[0].spec;
+  // Royal Road: OLM copies an all-namespaces operator's CSV into every namespace
+  // (status.reason "Copied"). Count installations, not copies: "Quay: 101 projects upgrade
+  // available" meant one operator with an upgrade available.
+  const installs = operatorStatus.operators.filter(
+    (csv) => csv.status?.reason !== CSVConditionReason.CSVReasonCopied,
+  );
+  const shown = installs.length > 0 ? installs : operatorStatus.operators;
+  const { name, namespace } = shown[0].metadata;
+  const { displayName } = shown[0].spec;
   const to =
-    operatorStatus.operators.length > 1
+    shown.length > 1
       ? `${resourcePathFromModel(ClusterServiceVersionModel)}?name=${name}`
       : resourcePath(referenceForModel(ClusterServiceVersionModel), name, namespace);
-  const value = `${pluralize(
-    operatorStatus.operators.length,
-    'project',
-  )} ${operatorStatus.status.title.toLowerCase()}`;
+  const value =
+    shown.length > 1
+      ? `${operatorStatus.status.title} (${pluralize(shown.length, 'installation')})`
+      : operatorStatus.status.title;
   return (
     <Status value={value} icon={operatorStatus.status.icon}>
       <Link className="csv-operator-status__title" to={to}>
