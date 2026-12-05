@@ -94,12 +94,7 @@ import { useAccessReview } from './utils/rbac';
 import { ResourceIcon } from './utils/resource-icon';
 import { ResourceLink } from './utils/resource-link';
 import { LoadingInline, LoadingBox } from './utils/status-box';
-import {
-  formatBytesAsMiB,
-  formatCores,
-  humanizeBinaryBytes,
-  humanizeCpuCores,
-} from './utils/units';
+import { formatCores, humanizeBinaryBytes, humanizeCpuCores } from './utils/units';
 
 const getDisplayName = (obj) =>
   _.get(obj, ['metadata', 'annotations', 'openshift.io/display-name']);
@@ -217,6 +212,10 @@ const namespaceColumnInfo = [
 
 const useNamespacesColumns = () => {
   const { t } = useTranslation('public');
+  // Royal Road: display name and requester are OpenShift project annotations. Without OpenShift
+  // every row reads "No display name" / "No requester", so those columns start hidden (they stay
+  // available under Manage columns).
+  const isOpenShift = useFlag(FLAGS.OPENSHIFT);
   const { getResizableProps, getWidth, resetAllColumnWidths } =
     useColumnWidthSettings(NamespaceModel);
 
@@ -240,6 +239,7 @@ const useNamespacesColumns = () => {
         props: {
           modifier: 'nowrap',
         },
+        additional: !isOpenShift,
       },
       {
         title: t('Status'),
@@ -258,6 +258,7 @@ const useNamespacesColumns = () => {
         props: {
           modifier: 'nowrap',
         },
+        additional: !isOpenShift,
       },
       {
         title: t('Memory'),
@@ -315,7 +316,7 @@ const useNamespacesColumns = () => {
         },
       },
     ],
-    [t, getResizableProps, getWidth],
+    [t, getResizableProps, getWidth, isOpenShift],
   );
 
   return { columns, resetAllColumnWidths };
@@ -359,7 +360,7 @@ const getNamespaceDataViewRows = (rowData, tableColumns, namespaceMetrics, t) =>
         cell: requester || <span className="pf-v6-u-text-color-subtle">{t('No requester')}</span>,
       },
       [namespaceColumnInfo[4].id]: {
-        cell: bytes ? `${formatBytesAsMiB(bytes)} MiB` : DASH,
+        cell: bytes ? humanizeBinaryBytes(bytes).string : DASH,
       },
       [namespaceColumnInfo[5].id]: {
         cell: cores ? t('{{cores}} cores', { cores: formatCores(cores) }) : DASH,
@@ -397,6 +398,7 @@ const getNamespaceDataViewRows = (rowData, tableColumns, namespaceMetrics, t) =>
 
 const NamespacesList = (props) => {
   const { t } = useTranslation('public');
+  const isOpenShift = useFlag(FLAGS.OPENSHIFT);
   const dispatch = useConsoleDispatch();
   const { columns, resetAllColumnWidths } = useNamespacesColumns();
   const [selectedColumns, , columnPreferenceLoaded] = useUserPreference(
@@ -444,16 +446,19 @@ const NamespacesList = (props) => {
   const initialFilters = useMemo(() => ({ ...initialFiltersDefault, requester: [] }), []);
 
   const additionalFilterNodes = useMemo(
-    () => [
-      <DataViewCheckboxFilter
-        key="requester"
-        filterId="requester"
-        title={t('Requester')}
-        placeholder={t('Filter by requester')}
-        options={requesterFilterOptions}
-      />,
-    ],
-    [t, requesterFilterOptions],
+    () =>
+      isOpenShift
+        ? [
+            <DataViewCheckboxFilter
+              key="requester"
+              filterId="requester"
+              title={t('Requester')}
+              placeholder={t('Filter by requester')}
+              options={requesterFilterOptions}
+            />,
+          ]
+        : [],
+    [t, requesterFilterOptions, isOpenShift],
   );
 
   const matchesAdditionalFilters = useCallback((resource, filters) => {
@@ -679,7 +684,7 @@ const getProjectDataViewRows = (
         cell: requester || <span className="pf-v6-u-text-color-subtle">{t('No requester')}</span>,
       },
       [projectColumnInfo[4].id]: {
-        cell: showMetrics ? (bytes ? `${formatBytesAsMiB(bytes)} MiB` : DASH) : null,
+        cell: showMetrics ? (bytes ? humanizeBinaryBytes(bytes).string : DASH) : null,
       },
       [projectColumnInfo[5].id]: {
         cell: showMetrics
