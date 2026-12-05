@@ -1,32 +1,33 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Kanadaj <kanadaj@royalroad.com>
 Date: Sat, 5 Dec 2026 11:45:58 +0000
-Subject: [PATCH] Start Logs on the Observe window and namespace
+Subject: [PATCH] Sync Logs with the Observe window and namespace
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
-Observe › Logs opened from the menu showed the last hour of every namespace,
-whatever window and namespace the user had just been looking at on the other
-Observe pages. Without start/end in the URL, start on the range observe-plugin
-keeps in sessionStorage (rr-observe.range), and without a query, filter on the
-namespace selected in the console.
+Observe › Logs opened from the menu showed the last hour of every namespace, whatever window and namespace the user had just been looking at on the other Observe pages. Without start/end in the URL, start on the range observe-plugin keeps in sessionStorage (rr-observe.range), and without a query, filter on the namespace selected in the console. Whenever the user changes the time range (or opens a URL with start/end), write the updated window back to rr-observe.range so sibling Observe pages stay in sync.
 ---
- web/src/__tests__/observe-window.spec.ts | 31 +++++++++++++
- web/src/hooks/useURLState.ts             | 21 +++++++--
- web/src/observe-window.ts                | 57 ++++++++++++++++++++++++
- web/src/pages/logs-page.tsx              | 10 ++++-
- 4 files changed, 114 insertions(+), 5 deletions(-)
+ web/src/__tests__/observe-window.spec.ts |  64 ++++++++++++++
+ web/src/hooks/useURLState.ts             |  25 +++++-
+ web/src/observe-window.ts                | 101 +++++++++++++++++++++++
+ web/src/pages/logs-page.tsx              |  10 ++-
+ 4 files changed, 195 insertions(+), 5 deletions(-)
  create mode 100644 web/src/__tests__/observe-window.spec.ts
  create mode 100644 web/src/observe-window.ts
 
 diff --git a/web/src/__tests__/observe-window.spec.ts b/web/src/__tests__/observe-window.spec.ts
 new file mode 100644
-index 0000000..29eb6a9
+index 0000000..40e917f
 --- /dev/null
 +++ b/web/src/__tests__/observe-window.spec.ts
-@@ -0,0 +1,31 @@
-+import { parseObserveRange } from '../observe-window';
+@@ -0,0 +1,64 @@
++import {
++  formatObserveRange,
++  OBSERVE_RANGE_STORAGE_KEY,
++  parseObserveRange,
++  writeObserveRange,
++} from '../observe-window';
 +
 +describe('parseObserveRange', () => {
 +  const now = 1_800_000_000_000;
@@ -57,15 +58,43 @@ index 0000000..29eb6a9
 +    expect(parseObserveRange('from=now&to=now-1h', now)).toBeUndefined();
 +  });
 +});
++
++describe('formatObserveRange and writeObserveRange', () => {
++  const now = 1_800_000_000_000;
++
++  it('formats relative and absolute ranges', () => {
++    expect(formatObserveRange({ start: 'now-6h', end: 'now' }, now)).toBe('from=now-6h&to=now');
++    expect(
++      formatObserveRange({ start: 1_700_000_000_000, end: 1_700_003_600_000 }, now),
++    ).toBe('from=1700000000000&to=1700003600000');
++    expect(
++      formatObserveRange({ start: '1700000000000', end: '1700003600000' }, now),
++    ).toBe('from=1700000000000&to=1700003600000');
++  });
++
++  it('rejects reversed or malformed ranges', () => {
++    expect(formatObserveRange({ start: 'now', end: 'now-1h' }, now)).toBeUndefined();
++    expect(formatObserveRange({ start: 1_700_003_600_000, end: 1_700_000_000_000 }, now)).toBeUndefined();
++    expect(formatObserveRange({ start: 'bogus', end: 'now' }, now)).toBeUndefined();
++  });
++
++  it('writes valid ranges to sessionStorage', () => {
++    window.sessionStorage.removeItem(OBSERVE_RANGE_STORAGE_KEY);
++    writeObserveRange({ start: 'now-6h', end: 'now' });
++    expect(window.sessionStorage.getItem(OBSERVE_RANGE_STORAGE_KEY)).toBe('from=now-6h&to=now');
++    writeObserveRange({ start: 'invalid', end: 'now' });
++    expect(window.sessionStorage.getItem(OBSERVE_RANGE_STORAGE_KEY)).toBe('from=now-6h&to=now');
++  });
++});
 diff --git a/web/src/hooks/useURLState.ts b/web/src/hooks/useURLState.ts
-index 59d3ee2..b6aa2e1 100644
+index 59d3ee2..f69e3bf 100644
 --- a/web/src/hooks/useURLState.ts
 +++ b/web/src/hooks/useURLState.ts
 @@ -6,13 +6,14 @@ import { getBrowserTimezone } from '../date-utils';
  import { Config, Direction, Schema, SchemaConfig, TimeRange } from '../logs.types';
  import { ResourceLabel, ResourceToStreamLabels } from '../parse-resources';
  import { intervalFromTimeRange } from '../time-range';
-+import { readObserveRange } from '../observe-window';
++import { readObserveRange, writeObserveRange } from '../observe-window';
  import { getSchema } from '../value-utils';
  import { useLogsConfig } from './LogsConfigProvider';
  import { useTranslation } from 'react-i18next';
@@ -111,8 +140,21 @@ index 59d3ee2..b6aa2e1 100644
    );
  
    const setQueryInURL = (newQuery: string, replace?: boolean) => {
-@@ -257,7 +270,7 @@ export const useURLState = ({
+@@ -177,6 +190,7 @@ export const useURLState = ({
+   };
+ 
+   const setTimeRangeInURL = (selectedTimeRange: TimeRange) => {
++    writeObserveRange(selectedTimeRange);
+     const newQueryParams = new URLSearchParams(queryParams);
+     newQueryParams.set(TIME_RANGE_START, String(selectedTimeRange.start));
+     newQueryParams.set(TIME_RANGE_END, String(selectedTimeRange.end));
+@@ -255,9 +269,12 @@ export const useURLState = ({
+     setFilters(
+       filtersFromQuery({ query: queryValue, attributes: attributes, schema: schemaValue }),
      );
++    if (timeRangeStartValue && timeRangeEndValue) {
++      writeObserveRange({ start: timeRangeStartValue, end: timeRangeEndValue });
++    }
      setTimeRange((prevTimeRange) => {
        if (!timeRangeStartValue || !timeRangeEndValue) {
 -        return undefined;
@@ -120,7 +162,7 @@ index 59d3ee2..b6aa2e1 100644
        }
  
        if (
-@@ -272,7 +285,7 @@ export const useURLState = ({
+@@ -272,7 +289,7 @@ export const useURLState = ({
          end: timeRangeEndValue,
        };
      });
@@ -131,16 +173,17 @@ index 59d3ee2..b6aa2e1 100644
      initialQuery,
 diff --git a/web/src/observe-window.ts b/web/src/observe-window.ts
 new file mode 100644
-index 0000000..1f4c9f0
+index 0000000..607d3d0
 --- /dev/null
 +++ b/web/src/observe-window.ts
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,101 @@
 +/*
 + * The console's Observe pages share one time window: observe-plugin keeps the
 + * last range picked in sessionStorage under `rr-observe.range`, as
 + * `from=<ref>&to=<ref>` where a ref is `now`, `now-<n><s|m|h|d|w>` or epoch
 + * milliseconds. A page opened from the menu, with no window in its URL,
-+ * starts on that range instead of its own default.
++ * starts on that range instead of its own default, and changing the range
++ * writes the new window back so sibling Observe pages stay in sync.
 + */
 +export const OBSERVE_RANGE_STORAGE_KEY = 'rr-observe.range';
 +
@@ -148,7 +191,8 @@ index 0000000..1f4c9f0
 +export const ALL_NAMESPACES_KEY = '#ALL_NS#';
 +
 +export type ObserveRange =
-+  { kind: 'relative'; duration: string } | { kind: 'absolute'; startMs: number; endMs: number };
++  | { kind: 'relative'; duration: string }
++  | { kind: 'absolute'; startMs: number; endMs: number };
 +
 +const UNIT_MS: Record<string, number> = {
 +  s: 1000,
@@ -164,7 +208,10 @@ index 0000000..1f4c9f0
 +  if (!value) return undefined;
 +  if (value === 'now') return nowMs;
 +  const rel = RELATIVE.exec(value);
-+  if (rel) return nowMs - Number(rel[1]) * UNIT_MS[rel[2]];
++  if (rel) {
++    const n = Number(rel[1]);
++    return n > 0 ? nowMs - n * UNIT_MS[rel[2]] : undefined;
++  }
 +  return /^\d{10,16}$/.test(value) ? Number(value) : undefined;
 +};
 +
@@ -177,7 +224,9 @@ index 0000000..1f4c9f0
 +  const from = params.get('from');
 +  const to = params.get('to');
 +  const rel = from ? RELATIVE.exec(from) : null;
-+  if (rel && to === 'now') return { kind: 'relative', duration: `${rel[1]}${rel[2]}` };
++  if (rel && Number(rel[1]) > 0 && to === 'now') {
++    return { kind: 'relative', duration: `${rel[1]}${rel[2]}` };
++  }
 +  const startMs = resolveRef(from, nowMs);
 +  const endMs = resolveRef(to, nowMs);
 +  return startMs !== undefined && endMs !== undefined && startMs < endMs
@@ -190,6 +239,43 @@ index 0000000..1f4c9f0
 +    return parseObserveRange(window.sessionStorage.getItem(OBSERVE_RANGE_STORAGE_KEY));
 +  } catch {
 +    return undefined;
++  }
++};
++
++const normalizeRef = (value: string | number): string | undefined => {
++  if (typeof value === 'number') {
++    if (!Number.isFinite(value) || value <= 0) return undefined;
++    const rounded = Math.round(value);
++    return /^\d{10,16}$/.test(String(rounded)) ? String(rounded) : undefined;
++  }
++  const trimmed = value.trim();
++  if (trimmed === 'now') return 'now';
++  const rel = RELATIVE.exec(trimmed);
++  if (rel && Number(rel[1]) > 0) return trimmed;
++  return /^\d{10,16}$/.test(trimmed) ? trimmed : undefined;
++};
++
++export const formatObserveRange = (
++  range: { start: string | number; end: string | number },
++  nowMs = Date.now(),
++): string | undefined => {
++  const from = normalizeRef(range.start);
++  const to = normalizeRef(range.end);
++  if (!from || !to) return undefined;
++  const serialized = `from=${from}&to=${to}`;
++  return parseObserveRange(serialized, nowMs) ? serialized : undefined;
++};
++
++export const writeObserveRange = (range: {
++  start: string | number;
++  end: string | number;
++}): void => {
++  const serialized = formatObserveRange(range);
++  if (!serialized) return;
++  try {
++    window.sessionStorage.setItem(OBSERVE_RANGE_STORAGE_KEY, serialized);
++  } catch {
++    // Ignore sessionStorage errors
 +  }
 +};
 diff --git a/web/src/pages/logs-page.tsx b/web/src/pages/logs-page.tsx

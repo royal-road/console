@@ -1,30 +1,40 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Kanadaj <kanadaj@royalroad.com>
 Date: Sat, 5 Dec 2026 11:45:58 +0000
-Subject: [PATCH] Start Traces on the Observe window and namespace
+Subject: [PATCH] Sync Traces with the Observe window and namespace
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
-Observe › Traces opened from the menu searched the last 30 minutes of every
-namespace with {}, whatever window and namespace the user had just been looking
-at on the other Observe pages. Without start in the URL, start on the range
-observe-plugin keeps in sessionStorage (rr-observe.range), and without a query,
-search the namespace selected in the console.
+Observe › Traces opened from the menu searched the last 30 minutes of every namespace with {}, whatever window and namespace the user had just been looking at on the other Observe pages. Without start in the URL, start on the range observe-plugin keeps in sessionStorage (rr-observe.range), and without a query, search the namespace selected in the console. Whenever the user changes the time range (or opens a URL with start), write the updated window back to rr-observe.range so sibling Observe pages stay in sync.
 ---
- web/src/components/PersesWrapper.tsx      | 25 +++++++++-
- web/src/observe-window.test.ts            | 31 ++++++++++++
- web/src/observe-window.ts                 | 58 +++++++++++++++++++++++
- web/src/pages/TracesPage/QueryBrowser.tsx | 10 +++-
- 4 files changed, 121 insertions(+), 3 deletions(-)
+ web/src/components/PersesWrapper.tsx      |  43 +++++++++-
+ web/src/observe-window.test.ts            |  76 ++++++++++++++++
+ web/src/observe-window.ts                 | 100 ++++++++++++++++++++++
+ web/src/pages/TracesPage/QueryBrowser.tsx |  10 ++-
+ 4 files changed, 225 insertions(+), 4 deletions(-)
  create mode 100644 web/src/observe-window.test.ts
  create mode 100644 web/src/observe-window.ts
 
 diff --git a/web/src/components/PersesWrapper.tsx b/web/src/components/PersesWrapper.tsx
-index 6d0bca7..a8e7944 100644
+index 6d0bca7..1f05179 100644
 --- a/web/src/components/PersesWrapper.tsx
 +++ b/web/src/components/PersesWrapper.tsx
-@@ -43,7 +43,14 @@ import { LoadingState } from './LoadingState';
+@@ -1,4 +1,4 @@
+-import { ComponentProps, ReactElement, ReactNode, useMemo } from 'react';
++import { ComponentProps, ReactElement, ReactNode, useEffect, useMemo, useRef } from 'react';
+ import {
+   ChartsProvider,
+   generateChartsTheme,
+@@ -20,6 +20,7 @@ import {
+   TimeRangeProviderWithQueryParams,
+   useDataQueriesContext,
+   useInitialTimeRange,
++  useTimeRange,
+ } from '@perses-dev/plugin-system';
+ import { DatasourceResource, GlobalDatasourceResource, DatasourceApi } from '@perses-dev/client';
+ import {
+@@ -43,7 +44,14 @@ import { LoadingState } from './LoadingState';
  import { usePatternFlyTheme } from './console/utils/usePatternFlyTheme';
  import { Link as RouterLink, useNavigate } from 'react-router';
  import './PersesWrapper.css';
@@ -36,21 +46,40 @@ index 6d0bca7..a8e7944 100644
 +  TraceData,
 +  UnknownSpec,
 +} from '@perses-dev/spec';
-+import { readObserveRange } from '../observe-window';
++import { formatObserveRange, readObserveRange, writeObserveRange } from '../observe-window';
  
  class DatasourceApiImpl implements DatasourceApi {
    constructor(public proxyDatasource: GlobalDatasourceResource) {}
-@@ -177,7 +184,21 @@ interface PersesDashboardWrapperProps {
+@@ -172,15 +180,44 @@ interface PersesDashboardWrapperProps {
+   children?: ReactNode;
+ }
+ 
++function ObserveRangeSync({ persistOnMount }: { persistOnMount: boolean }) {
++  const { timeRange, absoluteTimeRange } = useTimeRange();
++  const formatted = formatObserveRange(timeRange, absoluteTimeRange);
++  const initialFormatted = useRef(formatted);
++  const hasPersisted = useRef(persistOnMount);
++
++  useEffect(() => {
++    if (!hasPersisted.current && formatted === initialFormatted.current) {
++      return;
++    }
++    hasPersisted.current = true;
++    writeObserveRange(formatted);
++  }, [formatted]);
++
++  return null;
++}
++
+ /**
+  * PersesDashboardWrapper initializes the dashboard time range and variable providers.
   */
  export function PersesDashboardWrapper({ children }: PersesDashboardWrapperProps) {
    const DEFAULT_DASHBOARD_DURATION = '30m';
 -  const initialTimeRange = useInitialTimeRange(DEFAULT_DASHBOARD_DURATION);
++  const hasUrlStart = useMemo(() => new URLSearchParams(window.location.search).has('start'), []);
 +  // Without a window in the URL, start on the range picked last on the console's Observe pages.
-+  const observeRange = useMemo(
-+    () =>
-+      new URLSearchParams(window.location.search).has('start') ? undefined : readObserveRange(),
-+    [],
-+  );
++  const observeRange = useMemo(() => (hasUrlStart ? undefined : readObserveRange()), [hasUrlStart]);
 +  const urlTimeRange = useInitialTimeRange(
 +    observeRange?.kind === 'relative'
 +      ? (observeRange.duration as DurationString)
@@ -63,13 +92,22 @@ index 6d0bca7..a8e7944 100644
  
    return (
      <TimeRangeProviderWithQueryParams initialTimeRange={initialTimeRange}>
++      <ObserveRangeSync persistOnMount={hasUrlStart} />
+       <VariableProvider>{children}</VariableProvider>
+     </TimeRangeProviderWithQueryParams>
+   );
 diff --git a/web/src/observe-window.test.ts b/web/src/observe-window.test.ts
 new file mode 100644
-index 0000000..38f1b8d
+index 0000000..3bd8fa2
 --- /dev/null
 +++ b/web/src/observe-window.test.ts
-@@ -0,0 +1,31 @@
-+import { parseObserveRange } from './observe-window';
+@@ -0,0 +1,76 @@
++import {
++  formatObserveRange,
++  OBSERVE_RANGE_STORAGE_KEY,
++  parseObserveRange,
++  writeObserveRange,
++} from './observe-window';
 +
 +describe('parseObserveRange', () => {
 +  const now = 1_800_000_000_000;
@@ -100,18 +138,59 @@ index 0000000..38f1b8d
 +    expect(parseObserveRange('from=now&to=now-1h', now)).toBeUndefined();
 +  });
 +});
++
++describe('formatObserveRange and writeObserveRange', () => {
++  it('formats Perses relative and absolute time ranges', () => {
++    expect(formatObserveRange({ pastDuration: '6h' })).toBe('from=now-6h&to=now');
++    expect(
++      formatObserveRange({
++        start: new Date(1_700_000_000_000),
++        end: new Date(1_700_003_600_000),
++      }),
++    ).toBe('from=1700000000000&to=1700003600000');
++  });
++
++  it('falls back to absolute range when relative range has an explicit end or compound duration', () => {
++    const abs = {
++      start: new Date(1_700_000_000_000),
++      end: new Date(1_700_003_600_000),
++    };
++    expect(formatObserveRange({ pastDuration: '1h', end: abs.end }, abs)).toBe(
++      'from=1700000000000&to=1700003600000',
++    );
++    expect(formatObserveRange({ pastDuration: '1h30m' }, abs)).toBe(
++      'from=1700000000000&to=1700003600000',
++    );
++  });
++
++  it('rejects reversed absolute ranges', () => {
++    expect(
++      formatObserveRange({
++        start: new Date(1_700_003_600_000),
++        end: new Date(1_700_000_000_000),
++      }),
++    ).toBeUndefined();
++  });
++
++  it('writes valid ranges to sessionStorage', () => {
++    window.sessionStorage.removeItem(OBSERVE_RANGE_STORAGE_KEY);
++    writeObserveRange(formatObserveRange({ pastDuration: '6h' }));
++    expect(window.sessionStorage.getItem(OBSERVE_RANGE_STORAGE_KEY)).toBe('from=now-6h&to=now');
++  });
++});
 diff --git a/web/src/observe-window.ts b/web/src/observe-window.ts
 new file mode 100644
-index 0000000..e7181f8
+index 0000000..4e37ad7
 --- /dev/null
 +++ b/web/src/observe-window.ts
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,100 @@
 +/*
 + * The console's Observe pages share one time window: observe-plugin keeps the
 + * last range picked in sessionStorage under `rr-observe.range`, as
 + * `from=<ref>&to=<ref>` where a ref is `now`, `now-<n><s|m|h|d|w>` or epoch
 + * milliseconds. A page opened from the menu, with no window in its URL,
-+ * starts on that range instead of its own default.
++ * starts on that range instead of its own default, and changing the range
++ * writes the new window back so sibling Observe pages stay in sync.
 + */
 +export const OBSERVE_RANGE_STORAGE_KEY = 'rr-observe.range';
 +
@@ -122,6 +201,10 @@ index 0000000..e7181f8
 +  | { kind: 'relative'; duration: string }
 +  | { kind: 'absolute'; startMs: number; endMs: number };
 +
++export type PersesTimeRangeLike =
++  | { pastDuration: string; end?: Date }
++  | { start: Date; end: Date };
++
 +const UNIT_MS: Record<string, number> = {
 +  s: 1000,
 +  m: 60_000,
@@ -131,12 +214,16 @@ index 0000000..e7181f8
 +};
 +
 +const RELATIVE = /^now-(\d+)([smhdw])$/;
++const DURATION = /^(\d+)([smhdw])$/;
 +
 +const resolveRef = (value: string | null, nowMs: number): number | undefined => {
 +  if (!value) return undefined;
 +  if (value === 'now') return nowMs;
 +  const rel = RELATIVE.exec(value);
-+  if (rel) return nowMs - Number(rel[1]) * UNIT_MS[rel[2]];
++  if (rel) {
++    const n = Number(rel[1]);
++    return n > 0 ? nowMs - n * UNIT_MS[rel[2]] : undefined;
++  }
 +  return /^\d{10,16}$/.test(value) ? Number(value) : undefined;
 +};
 +
@@ -149,7 +236,9 @@ index 0000000..e7181f8
 +  const from = params.get('from');
 +  const to = params.get('to');
 +  const rel = from ? RELATIVE.exec(from) : null;
-+  if (rel && to === 'now') return { kind: 'relative', duration: `${rel[1]}${rel[2]}` };
++  if (rel && Number(rel[1]) > 0 && to === 'now') {
++    return { kind: 'relative', duration: `${rel[1]}${rel[2]}` };
++  }
 +  const startMs = resolveRef(from, nowMs);
 +  const endMs = resolveRef(to, nowMs);
 +  return startMs !== undefined && endMs !== undefined && startMs < endMs
@@ -162,6 +251,37 @@ index 0000000..e7181f8
 +    return parseObserveRange(window.sessionStorage.getItem(OBSERVE_RANGE_STORAGE_KEY));
 +  } catch {
 +    return undefined;
++  }
++};
++
++export const formatObserveRange = (
++  timeRange: PersesTimeRangeLike,
++  absoluteTimeRange?: { start: Date; end: Date },
++): string | undefined => {
++  if ('pastDuration' in timeRange) {
++    const dur = DURATION.exec(timeRange.pastDuration);
++    if (!timeRange.end && dur && Number(dur[1]) > 0) {
++      return `from=now-${dur[1]}${dur[2]}&to=now`;
++    }
++    if (absoluteTimeRange) {
++      return formatObserveRange(absoluteTimeRange);
++    }
++    return undefined;
++  }
++  const startMs = Math.round(timeRange.start.getTime());
++  const endMs = Math.round(timeRange.end.getTime());
++  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs <= 0 || startMs >= endMs) {
++    return undefined;
++  }
++  return `from=${startMs}&to=${endMs}`;
++};
++
++export const writeObserveRange = (serialized: string | undefined): void => {
++  if (!serialized) return;
++  try {
++    window.sessionStorage.setItem(OBSERVE_RANGE_STORAGE_KEY, serialized);
++  } catch {
++    // Ignore sessionStorage errors
 +  }
 +};
 diff --git a/web/src/pages/TracesPage/QueryBrowser.tsx b/web/src/pages/TracesPage/QueryBrowser.tsx

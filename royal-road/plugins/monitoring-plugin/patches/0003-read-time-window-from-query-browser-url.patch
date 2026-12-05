@@ -1,37 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kanadaj <kanadaj@royalroad.com>
+Date: Sat, 5 Dec 2026 19:45:00 +0000
+Subject: [PATCH] Sync query-browser time window with URL and Observe range
+
+Read optional from/to URL parameters (epoch milliseconds or relative refs such as now-1h, now-6h, now-24h, now-7d, now) into QueryBrowser's span and fixed end time. When absent on mount, fall back to sessionStorage['rr-observe.range']. Zooming pushes from/to to the URL and writes rr-observe.range; choosing a span or resetting zoom drops from/to, returns to a live graph, and writes the new relative range back to rr-observe.range.
+---
+ .../features/metrics/pages/MetricsPage.tsx    |  62 ++++++++++
+ .../metrics/utils/time-window.spec.ts         |  93 +++++++++++++++
+ web/src/features/metrics/utils/time-window.ts | 106 ++++++++++++++++++
+ .../components/query-browser/QueryBrowser.tsx |  13 ++-
+ 4 files changed, 271 insertions(+), 3 deletions(-)
+ create mode 100644 web/src/features/metrics/utils/time-window.spec.ts
+ create mode 100644 web/src/features/metrics/utils/time-window.ts
+
 diff --git a/web/src/features/metrics/pages/MetricsPage.tsx b/web/src/features/metrics/pages/MetricsPage.tsx
-index c8346cd..94229d4 100644
+index c8346cd..a810c1b 100644
 --- a/web/src/features/metrics/pages/MetricsPage.tsx
 +++ b/web/src/features/metrics/pages/MetricsPage.tsx
-@@ -79,6 +79,7 @@ import { useDispatch, useSelector } from 'react-redux';
+@@ -79,6 +79,15 @@ import { useDispatch, useSelector } from 'react-redux';
  import { useSearchParams } from 'react-router';
  import { StringParam, useQueryParam } from 'use-query-params';
  
-+import { parseTimeWindow } from '@/features/metrics/utils/time-window';
++import {
++  formatAbsoluteObserveRange,
++  formatSpanAsObserveRange,
++  parseTimeWindow,
++  readObserveRange,
++  serializeTimeWindow,
++  TimeWindow,
++  writeObserveRange,
++} from '@/features/metrics/utils/time-window';
  import { DropDownPollInterval } from '@/shared/components/DropdownPollInterval';
  import KebabDropdown from '@/shared/components/KebabDropdown';
  import { colors, Error, QueryBrowser } from '@/shared/components/query-browser/QueryBrowser';
-@@ -1061,6 +1062,36 @@ const QueryBrowserWrapper: FC<{
+@@ -1061,6 +1070,55 @@ const QueryBrowserWrapper: FC<{
      (state: MonitoringState) => getObserveState(plugin, state).queryBrowser?.queries,
    );
  
-+  // The `from` and `to` URL parameters (epoch milliseconds) fix the graph on a time window, so
-+  // links from other pages open at the right time. A zoom pushes the zoomed window, so Back undoes
-+  // it. Choosing a span in the graph controls drops the window and returns to a live graph.
-+  const timeWindow = parseTimeWindow(queryParams);
++  // The `from` and `to` URL parameters (epoch milliseconds or relative refs such as `now-6h`/`now`)
++  // set the graph time window; when absent on mount, fall back to the shared Observe range in
++  // sessionStorage (`rr-observe.range`). Zooming pushes the zoomed window so Back undoes it,
++  // choosing a span drops the fixed URL window and returns to a live graph, and both write back to
++  // `rr-observe.range` so sibling Observe pages stay in sync.
++  const urlTimeWindow = parseTimeWindow(queryParams);
++  const [observeWindow, setObserveWindow] = useState<TimeWindow | undefined>(() =>
++    urlTimeWindow ? undefined : readObserveRange(),
++  );
++  const timeWindow = urlTimeWindow ?? observeWindow;
++  const serializedUrlWindow = urlTimeWindow ? serializeTimeWindow(urlTimeWindow) : undefined;
++
++  useEffect(() => {
++    if (serializedUrlWindow) {
++      writeObserveRange(serializedUrlWindow);
++    }
++  }, [serializedUrlWindow]);
 +
 +  const onZoom = useCallback(
-+    (from: number, to: number) =>
++    (from: number, to: number) => {
++      setObserveWindow(undefined);
++      writeObserveRange(formatAbsoluteObserveRange(from, to));
 +      setQueryParams((params) => {
 +        const next = new URLSearchParams(params);
 +        next.set('from', String(Math.round(from)));
 +        next.set('to', String(Math.round(to)));
 +        return next;
-+      }),
++      });
++    },
 +    [setQueryParams],
 +  );
 +
 +  const onSpanChange = useCallback(
-+    () =>
++    (newSpan: number) => {
++      setObserveWindow(undefined);
++      writeObserveRange(formatSpanAsObserveRange(newSpan));
 +      setQueryParams(
 +        (params) => {
 +          const next = new URLSearchParams(params);
@@ -40,19 +81,20 @@ index c8346cd..94229d4 100644
 +          return next;
 +        },
 +        { replace: true },
-+      ),
++      );
++    },
 +    [setQueryParams],
 +  );
 +
    // Initialize queries from URL parameters on first render
    useEffect(() => {
      if (!isFirstRender) {
-@@ -1176,6 +1207,10 @@ const QueryBrowserWrapper: FC<{
+@@ -1176,6 +1234,10 @@ const QueryBrowserWrapper: FC<{
        units={units}
        showStackedControl
        showDisconnectedControl
-+      timespan={timeWindow && timeWindow.to - timeWindow.from}
-+      fixedEndTime={timeWindow?.to}
++      timespan={timeWindow?.timespan}
++      fixedEndTime={timeWindow?.kind === 'absolute' ? timeWindow.to : undefined}
 +      onSpanChange={onSpanChange}
 +      onZoom={onZoom}
      />
@@ -60,16 +102,55 @@ index c8346cd..94229d4 100644
  };
 diff --git a/web/src/features/metrics/utils/time-window.spec.ts b/web/src/features/metrics/utils/time-window.spec.ts
 new file mode 100644
-index 0000000..7234a69
+index 0000000..bf93c4d
 --- /dev/null
 +++ b/web/src/features/metrics/utils/time-window.spec.ts
-@@ -0,0 +1,21 @@
-+import { parseTimeWindow } from '@/features/metrics/utils/time-window';
+@@ -0,0 +1,93 @@
++import {
++  formatAbsoluteObserveRange,
++  formatSpanAsObserveRange,
++  OBSERVE_RANGE_STORAGE_KEY,
++  parseTimeWindow,
++  readObserveRange,
++  serializeTimeWindow,
++  writeObserveRange,
++} from '@/features/metrics/utils/time-window';
 +
 +describe('parseTimeWindow', () => {
++  const now = 1_800_000_000_000;
++
 +  it('reads from and to as epoch milliseconds', () => {
 +    const params = new URLSearchParams('query0=up&from=1795442400000&to=1795446000000');
-+    expect(parseTimeWindow(params)).toEqual({ from: 1795442400000, to: 1795446000000 });
++    expect(parseTimeWindow(params, now)).toEqual({
++      kind: 'absolute',
++      from: 1_795_442_400_000,
++      to: 1_795_446_000_000,
++      timespan: 3_600_000,
++    });
++  });
++
++  it.each([
++    ['1h', 3_600_000],
++    ['6h', 21_600_000],
++    ['24h', 86_400_000],
++    ['7d', 604_800_000],
++  ])('keeps relative from=now-%s&to=now live', (duration, timespan) => {
++    const params = new URLSearchParams(`from=now-${duration}&to=now`);
++    expect(parseTimeWindow(params, now)).toEqual({
++      kind: 'relative',
++      duration,
++      timespan,
++    });
++  });
++
++  it('resolves offset relative ranges to absolute windows', () => {
++    const params = new URLSearchParams('from=now-2h&to=now-1h');
++    expect(parseTimeWindow(params, now)).toEqual({
++      kind: 'absolute',
++      from: now - 7_200_000,
++      to: now - 3_600_000,
++      timespan: 3_600_000,
++    });
 +  });
 +
 +  it.each([
@@ -77,30 +158,158 @@ index 0000000..7234a69
 +    ['only from', 'from=1795442400000'],
 +    ['only to', 'to=1795446000000'],
 +    ['a non-integer value', 'from=1795442400000.5&to=1795446000000'],
-+    ['a non-numeric value', 'from=now-1h&to=now'],
++    ['a malformed ref', 'from=yesterday&to=now'],
++    ['a zero duration', 'from=now-0h&to=now'],
 +    ['a zero from', 'from=0&to=1795446000000'],
 +    ['an empty window', 'from=1795446000000&to=1795446000000'],
 +    ['a reversed window', 'from=1795446000000&to=1795442400000'],
++    ['a reversed relative window', 'from=now&to=now-1h'],
 +  ])('ignores %s', (_name, search) => {
-+    expect(parseTimeWindow(new URLSearchParams(search))).toBeUndefined();
++    expect(parseTimeWindow(new URLSearchParams(search), now)).toBeUndefined();
++  });
++});
++
++describe('sessionStorage Observe range sync', () => {
++  beforeEach(() => {
++    window.sessionStorage.removeItem(OBSERVE_RANGE_STORAGE_KEY);
++  });
++
++  it('formats live spans and zoomed ranges for rr-observe.range', () => {
++    expect(formatSpanAsObserveRange(3_600_000)).toBe('from=now-1h&to=now');
++    expect(formatSpanAsObserveRange(21_600_000)).toBe('from=now-6h&to=now');
++    expect(formatSpanAsObserveRange(86_400_000)).toBe('from=now-1d&to=now');
++    expect(formatSpanAsObserveRange(604_800_000)).toBe('from=now-1w&to=now');
++    expect(formatSpanAsObserveRange(0)).toBeUndefined();
++
++    expect(formatAbsoluteObserveRange(1_795_442_400_000.4, 1_795_446_000_000.6)).toBe(
++      'from=1795442400000&to=1795446000001',
++    );
++    expect(formatAbsoluteObserveRange(2000, 1000)).toBeUndefined();
++  });
++
++  it('round-trips through sessionStorage', () => {
++    const windowObj = parseTimeWindow(new URLSearchParams('from=now-6h&to=now'));
++    expect(windowObj).toBeDefined();
++    writeObserveRange(windowObj ? serializeTimeWindow(windowObj) : undefined);
++    expect(window.sessionStorage.getItem(OBSERVE_RANGE_STORAGE_KEY)).toBe('from=now-6h&to=now');
++    expect(readObserveRange()).toEqual({
++      kind: 'relative',
++      duration: '6h',
++      timespan: 21_600_000,
++    });
 +  });
 +});
 diff --git a/web/src/features/metrics/utils/time-window.ts b/web/src/features/metrics/utils/time-window.ts
 new file mode 100644
-index 0000000..77ba321
+index 0000000..c1dd43e
 --- /dev/null
 +++ b/web/src/features/metrics/utils/time-window.ts
-@@ -0,0 +1,11 @@
-+export type TimeWindow = { from: number; to: number };
+@@ -0,0 +1,106 @@
++/*
++ * The console's Observe pages share one time window in sessionStorage under
++ * `rr-observe.range` as `from=<ref>&to=<ref>`, where a ref is `now`,
++ * `now-<n><s|m|h|d|w>`, or epoch milliseconds. Metrics reads `from`/`to` from
++ * the URL (falling back to sessionStorage when absent on mount) and writes
++ * updates back whenever the user changes the span or zooms the graph.
++ */
++export const OBSERVE_RANGE_STORAGE_KEY = 'rr-observe.range';
 +
-+// Reads the `from` and `to` URL parameters (epoch milliseconds). Returns undefined unless both are
-+// positive integers with `from` before `to`.
-+export const parseTimeWindow = (params: URLSearchParams): TimeWindow | undefined => {
-+  const from = Number(params.get('from'));
-+  const to = Number(params.get('to'));
-+  return Number.isInteger(from) && Number.isInteger(to) && from > 0 && from < to
-+    ? { from, to }
++export type TimeWindow =
++  | { kind: 'relative'; duration: string; timespan: number }
++  | { kind: 'absolute'; from: number; to: number; timespan: number };
++
++const UNIT_MS: Record<string, number> = {
++  s: 1000,
++  m: 60_000,
++  h: 3_600_000,
++  d: 86_400_000,
++  w: 604_800_000,
++};
++
++const RELATIVE = /^now-(\d+)([smhdw])$/;
++
++const resolveRef = (value: string | null, nowMs: number): number | undefined => {
++  if (!value) return undefined;
++  const trimmed = value.trim();
++  if (trimmed === 'now') return nowMs;
++  const rel = RELATIVE.exec(trimmed);
++  if (rel) {
++    const n = Number(rel[1]);
++    return n > 0 ? nowMs - n * UNIT_MS[rel[2]] : undefined;
++  }
++  if (!/^\d{1,16}$/.test(trimmed)) return undefined;
++  const num = Number(trimmed);
++  return Number.isInteger(num) && num > 0 ? num : undefined;
++};
++
++// Reads the `from` and `to` parameters as relative refs (`now-1h`, `now-6h`, `now-24h`, `now-7d`,
++// `now`) or positive integer epoch milliseconds. Returns undefined unless both are valid and
++// `from` is strictly before `to`.
++export const parseTimeWindow = (
++  params: URLSearchParams,
++  nowMs = Date.now(),
++): TimeWindow | undefined => {
++  const from = params.get('from')?.trim() ?? null;
++  const to = params.get('to')?.trim() ?? null;
++  const rel = from ? RELATIVE.exec(from) : null;
++  if (rel && Number(rel[1]) > 0 && to === 'now') {
++    const n = Number(rel[1]);
++    const unit = rel[2];
++    return {
++      kind: 'relative',
++      duration: `${n}${unit}`,
++      timespan: n * UNIT_MS[unit],
++    };
++  }
++  const startMs = resolveRef(from, nowMs);
++  const endMs = resolveRef(to, nowMs);
++  return startMs !== undefined && endMs !== undefined && startMs > 0 && startMs < endMs
++    ? { kind: 'absolute', from: startMs, to: endMs, timespan: endMs - startMs }
 +    : undefined;
++};
++
++export const serializeTimeWindow = (window: TimeWindow): string =>
++  window.kind === 'relative'
++    ? `from=now-${window.duration}&to=now`
++    : `from=${Math.round(window.from)}&to=${Math.round(window.to)}`;
++
++export const formatSpanAsObserveRange = (spanMs: number): string | undefined => {
++  if (!Number.isFinite(spanMs) || spanMs <= 0) return undefined;
++  const rounded = Math.round(spanMs);
++  for (const unit of ['w', 'd', 'h', 'm', 's'] as const) {
++    const ms = UNIT_MS[unit];
++    if (rounded % ms === 0) {
++      return `from=now-${rounded / ms}${unit}&to=now`;
++    }
++  }
++  return `from=now-${Math.max(1, Math.round(rounded / 1000))}s&to=now`;
++};
++
++export const formatAbsoluteObserveRange = (from: number, to: number): string | undefined => {
++  const startMs = Math.round(from);
++  const endMs = Math.round(to);
++  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs <= 0 || startMs >= endMs) {
++    return undefined;
++  }
++  return `from=${startMs}&to=${endMs}`;
++};
++
++export const readObserveRange = (nowMs = Date.now()): TimeWindow | undefined => {
++  try {
++    const stored = window.sessionStorage.getItem(OBSERVE_RANGE_STORAGE_KEY);
++    return stored ? parseTimeWindow(new URLSearchParams(stored), nowMs) : undefined;
++  } catch {
++    return undefined;
++  }
++};
++
++export const writeObserveRange = (serialized: string | undefined): void => {
++  if (!serialized) return;
++  try {
++    window.sessionStorage.setItem(OBSERVE_RANGE_STORAGE_KEY, serialized);
++  } catch {
++    // Ignore sessionStorage errors
++  }
 +};
 diff --git a/web/src/shared/components/query-browser/QueryBrowser.tsx b/web/src/shared/components/query-browser/QueryBrowser.tsx
 index c95c062..2ec6b0c 100644
