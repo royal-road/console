@@ -1,3 +1,14 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kanadaj <kanadaj@royalroad.com>
+Date: Tue, 24 Nov 2026 00:03:29 +0000
+Subject: [PATCH] Place monitoring items in Observe menu order
+
+Anchor Alerting after perses-dashboards or observe-explorer, and Targets after distributed-tracing, monitoring-logs, or metrics.
+---
+ config/alerting.patch.json | 1 +
+ config/targets.patch.json  | 2 +-
+ 2 files changed, 2 insertions(+), 1 deletion(-)
+
 diff --git a/config/alerting.patch.json b/config/alerting.patch.json
 index 00a9726..a2e7662 100644
 --- a/config/alerting.patch.json

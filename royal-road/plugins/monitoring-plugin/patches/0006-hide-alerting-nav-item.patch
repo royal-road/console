@@ -1,3 +1,18 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kanadaj <kanadaj@royalroad.com>
+Date: Tue, 24 Nov 2026 10:32:57 +0000
+Subject: [PATCH] =?UTF-8?q?Hide=20the=20Alerting=20menu=20item=20for=20Obs?=
+ =?UTF-8?q?erve=20=E2=80=BA=20Alerts?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Remove the admin Observe › Alerting nav item replaced by observe-plugin's Observe › Alerts while keeping alert, rule, and silence routes as link targets.
+---
+ config/alerting.patch.json | 20 --------------------
+ config/metrics.patch.json  |  2 +-
+ 2 files changed, 1 insertion(+), 21 deletions(-)
+
 diff --git a/config/alerting.patch.json b/config/alerting.patch.json
 index a2e7662..26594e3 100644
 --- a/config/alerting.patch.json

@@ -1,3 +1,13 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kanadaj <kanadaj@royalroad.com>
+Date: Mon, 23 Nov 2026 16:59:33 +0000
+Subject: [PATCH] Match exported labels in the alert graph
+
+When vmalert overwrites a series label with a rule label, it preserves the original series value as exported_<label>. Accept series matching either label or exported_<label> in QueryBrowser.
+---
+ .../components/query-browser/QueryBrowser.tsx      | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
 diff --git a/web/src/shared/components/query-browser/QueryBrowser.tsx b/web/src/shared/components/query-browser/QueryBrowser.tsx
 index 49f436f..c95c062 100644
 --- a/web/src/shared/components/query-browser/QueryBrowser.tsx

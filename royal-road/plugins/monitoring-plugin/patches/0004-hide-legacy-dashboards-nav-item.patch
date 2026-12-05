@@ -1,3 +1,15 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kanadaj <kanadaj@royalroad.com>
+Date: Mon, 23 Nov 2026 18:06:37 +0000
+Subject: [PATCH] Hide the legacy Dashboards menu item
+
+Drop the legacy ConfigMap Dashboards admin nav item (keeping routes and developer tab) and adjust Targets/Metrics anchors.
+---
+ config/legacy-dashboards.patch.json | 15 ---------------
+ config/metrics.patch.json           |  2 +-
+ config/targets.patch.json           |  2 +-
+ 3 files changed, 2 insertions(+), 17 deletions(-)
+
 diff --git a/config/legacy-dashboards.patch.json b/config/legacy-dashboards.patch.json
 index 597e635..fefc292 100644
 --- a/config/legacy-dashboards.patch.json

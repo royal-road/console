@@ -1,3 +1,13 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kanadaj <kanadaj@royalroad.com>
+Date: Tue, 24 Nov 2026 00:03:29 +0000
+Subject: [PATCH] Place Traces in Observe menu order
+
+Anchor Traces after monitoring-logs, falling back to metrics, perses-dashboards, or observe-explorer, so the Observe menu order is deterministic regardless of plugin load order.
+---
+ web/console-extensions.json | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
 diff --git a/web/console-extensions.json b/web/console-extensions.json
 index 16eeb9b..3d7f674 100644
 --- a/web/console-extensions.json

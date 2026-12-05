@@ -1,5 +1,15 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kanadaj <kanadaj@royalroad.com>
+Date: Sat, 14 Nov 2026 22:07:41 +0000
+Subject: [PATCH] Treat a missing rule alerts list as empty
+
+VictoriaMetrics vmalert omits alerts on rules with no firing alerts; normalize missing rule.alerts to an empty array in getAlertsAndRules.
+---
+ web/src/shared/utils/utils.ts | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
 diff --git a/web/src/shared/utils/utils.ts b/web/src/shared/utils/utils.ts
-index 73ed612b..2ffd7360 100644
+index 73ed612..2ffd736 100644
 --- a/web/src/shared/utils/utils.ts
 +++ b/web/src/shared/utils/utils.ts
 @@ -82,7 +82,9 @@ export const getAlertsAndRules = (
