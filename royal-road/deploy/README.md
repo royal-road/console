@@ -56,7 +56,7 @@ The console loads every plugin through `BRIDGE_PLUGINS` (`name=url`, comma-separ
 | pipelines-console-plugin | Pipelines | `royal-road/plugins/pipelines-console-plugin/` | console, 8080 | |
 | lightspeed-console-plugin | Lightspeed chat | `royal-road/plugins/lightspeed-console-plugin/` ([Lightspeed](#lightspeed)) | `openshift-lightspeed`, 8080 | `ols` |
 | velero-plugin | Storage › Backups | console-plugins `velero/` | console, 8080 | |
-| logging-view-plugin | Observe › Logs, Pod Aggregated Logs | `royal-road/plugins/logging-view-plugin/` ([Logging plugin](#logging-plugin)) | console, 9002 | `backend` |
+| logging-view-plugin | Observe › Logs, Pod Logs explorer | `royal-road/plugins/logging-view-plugin/` ([Logging plugin](#logging-plugin)) | console, 9002 | `backend` |
 | theme-plugin | Colours of the dark Traditional style | console-plugins `theme/` | console, 8080 | |
 | monitoring-console-plugin | Observe › Dashboards (Perses) | COO's image, not built here ([Perses dashboards](#perses-dashboards)) | console, 9443 | `perses` |
 | sentry-reporter-plugin | Console errors to Sentry | console-plugins `sentry-reporter/` | console, 8080 | `relay` (no authorize) |
@@ -664,7 +664,7 @@ back when that user can't read the TektonResult resource.
 
 ## Logging plugin
 
-Observe › Logs (admin and developer perspectives) and the Pod "Aggregated Logs" tab, reading VictoriaLogs, from [openshift/logging-view-plugin](https://github.com/openshift/logging-view-plugin) with our patches and `vl-tenancy-proxy`. The build, the patches and the proxy's design are described in `royal-road/plugins/logging-view-plugin/README.md`.
+Observe › Logs (admin and developer perspectives) and the Pod "Logs explorer" tab, reading VictoriaLogs, from [openshift/logging-view-plugin](https://github.com/openshift/logging-view-plugin) with our patches and `vl-tenancy-proxy`. The build, the patches and the proxy's design are described in `royal-road/plugins/logging-view-plugin/README.md`.
 
 It expects logs shipped like Grafana Alloy's `loki.write` to VictoriaLogs' Loki push API (`/insert/loki/api/v1/push`): stream fields `namespace`, `pod`, `container`, and `level` from alloy-modules' log-levels module. `deployment` / `statefulset` fields are kept but not used by the UI.
 
@@ -711,7 +711,7 @@ kind cluster with VictoriaLogs v1.53.0 (production's version), `logging-view-plu
 | Severity filter | `level:~"(?i)^(...)$"`, chips round-trip from the URL, histogram colours by severity. |
 | Content filter | `*"deadline"*` substring match. |
 | `| stats by (namespace) count()` | Drawn as a metrics graph (`stats_query_range`). |
-| Pod › Aggregated Logs | Works, scoped to `{ pod="...", namespace="..." }`. |
+| Pod › Logs explorer | Works, scoped to `{ pod="...", namespace="..." }`. |
 | Developer perspective › Observe › Logs | Works, scoped to the namespace. |
 | Live tail | Streams through bridge and proxy (`/select/logsql/tail`). |
 | Tenancy | A ServiceAccount with `view` in team-a (bridge run with its token, and directly at the proxy): only team-a, nothing in `infrastructure`, including with `{namespace="team-b"}` in the query, a client-sent `extra_stream_filters`, a `union` subquery, `stream_field_values` and an `AccountID` header. No token or an invalid token: 401. `query_time_range`: 404. Cluster-admin: all namespaces. |
@@ -734,7 +734,7 @@ URL (`from`/`to`). It adds:
   Namespaces (`/k8s/ns/<ns>/<plural>/<name>/observe`): golden signals with
   rollout markers and alert bands, and a correlation timeline.
 - A **Logs** tab on Deployments, StatefulSets and DaemonSets (Pods keep
-  logging-view-plugin's Aggregated Logs tab).
+  logging-view-plugin's Logs explorer tab).
 - **Investigate workload** and **Logs at alert time** on the alert details
   page and in the alert list.
 

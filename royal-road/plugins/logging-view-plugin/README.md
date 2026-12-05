@@ -1,6 +1,6 @@
 # logging-view-plugin build (VictoriaLogs)
 
-Builds [openshift/logging-view-plugin](https://github.com/openshift/logging-view-plugin) with patches that make it read VictoriaLogs instead of a LokiStack, plus `vl-tenancy-proxy`, which restricts every query to the namespaces the user may read pod logs in. The plugin provides Observe › Logs (admin and developer perspectives) and the Pod "Aggregated Logs" tab.
+Builds [openshift/logging-view-plugin](https://github.com/openshift/logging-view-plugin) with patches that make it read VictoriaLogs instead of a LokiStack, plus `vl-tenancy-proxy`, which restricts every query to the namespaces the user may read pod logs in. The plugin provides Observe › Logs (admin and developer perspectives) and the Pod "Logs explorer" tab (path `aggregated-logs`).
 
 | File | Purpose |
 |---|---|
@@ -26,6 +26,7 @@ Each patch is one concern and builds and passes upstream's unit tests on its own
 4. `0004-drop-audit-tenant-and-ruler-alerts.patch`: no audit tenant (there are no audit logs), and no Loki ruler alert sources in the monitoring plugin's Alerting pages (VictoriaLogs has no Loki ruler; they only produced failing requests).
 5. `0005-place-logs-in-observe-order.patch`: Observe › Logs gets an anchor: after Metrics, else Dashboards (Perses), else observe-plugin's Explorer. Upstream has none, so the console placed Logs by plugin load order, which is random. monitoring-plugin's patch 0005 describes the whole menu order.
 6. `0006-start-on-observe-window-and-namespace.patch`: Observe › Logs opened without `start`/`end` starts on the range picked last on the console's Observe pages (observe-plugin keeps it in sessionStorage as `rr-observe.range`) instead of the last hour, and without `q` the admin page filters on the namespace selected in the console (`{ namespace="<ns>" }`) instead of every namespace. Links that carry a window or a query are unchanged. `useURLState` reads the stored range once per mount and also falls back to it when it re-syncs from the URL, which happens on mount (the page writes its default query into the URL) and on every later URL change; resetting to no window there is what kept the page on the last hour. The Pod tab and the developer Logs tab share the hook, so they start on the same window. `src/observe-window.ts` has a jest spec.
+7. `0007-name-pod-tab-logs-explorer.patch`: the Pod tab is labelled "Logs explorer" instead of "Aggregated Logs". The Pod page already has the console's own "Logs" tab (live container output), the workload tabs that show the same VictoriaLogs data are "Logs", and every link that opens Observe › Logs reads "Logs explorer", which is what this tab is, scoped to the pod. Its path stays `aggregated-logs`, which observe-plugin and sentry link to.
 
 The plugin's Go backend is unchanged: it serves the static files and `/config`.
 

@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kanadaj <kanadaj@royalroad.com>
+Date: Sat, 5 Dec 2026 12:50:20 +0000
+Subject: [PATCH] Name the Pod tab Logs explorer
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The Pod page showed this plugin's tab as "Aggregated Logs" next to the
+console's own "Logs" tab (the live container output). The rest of the console
+calls this view "Logs explorer": every link that opens Observe › Logs is
+labelled so, and the workload tabs that show the same VictoriaLogs data are
+plain "Logs". Rename the tab label to "Logs explorer". The tab path stays
+aggregated-logs, which other plugins link to.
+---
+ web/console-extensions.json                     | 2 +-
+ web/cypress/support/commands/log-commands.ts    | 4 ++--
+ web/locales/en/plugin__logging-view-plugin.json | 2 +-
+ web/src/pages/logs-detail-page.tsx              | 2 +-
+ 4 files changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/web/console-extensions.json b/web/console-extensions.json
+index 16712a6..057b783 100644
+--- a/web/console-extensions.json
++++ b/web/console-extensions.json
+@@ -22,7 +22,7 @@
+     "type": "console.tab/horizontalNav",
+     "properties": {
+       "page": {
+-        "name": "%plugin__logging-view-plugin~Aggregated Logs%",
++        "name": "%plugin__logging-view-plugin~Logs explorer%",
+         "href": "aggregated-logs"
+       },
+       "model": {
+diff --git a/web/cypress/support/commands/log-commands.ts b/web/cypress/support/commands/log-commands.ts
+index 6c79f63..b54ad10 100644
+--- a/web/cypress/support/commands/log-commands.ts
++++ b/web/cypress/support/commands/log-commands.ts
+@@ -284,7 +284,7 @@ Cypress.Commands.add('showAdminConsolePodAggrLog', (projectName: string, podName
+   } else {
+     cy.clickPodLink(name);
+   }
+-  cy.byLegacyTestID('horizontal-link-Aggregated Logs').click();
++  cy.byLegacyTestID('horizontal-link-Logs explorer').click();
+   cy.getByTestId(TestIds.LogsTable, { timeout: 300000 }).should('exist');
+ });
+ 
+@@ -304,7 +304,7 @@ Cypress.Commands.add('showDevConsolePodAggrLog', (projectName: string, podName?:
+   } else {
+     cy.clickPodLink(name);
+   }
+-  cy.byLegacyTestID('horizontal-link-Aggregated Logs').click();
++  cy.byLegacyTestID('horizontal-link-Logs explorer').click();
+   cy.getByTestId(TestIds.LogsTable, { timeout: 300000 }).should('exist');
+ });
+ 
+diff --git a/web/locales/en/plugin__logging-view-plugin.json b/web/locales/en/plugin__logging-view-plugin.json
+index 588929d..4855a7c 100644
+--- a/web/locales/en/plugin__logging-view-plugin.json
++++ b/web/locales/en/plugin__logging-view-plugin.json
+@@ -156,7 +156,7 @@
+   "More data available": "More data available",
+   "Click to load": "Click to load",
+   "No more data available": "No more data available",
+-  "Aggregated Logs": "Aggregated Logs",
++  "Logs explorer": "Logs explorer",
+   "Logs": "Logs",
+   "Please select a namespace": "Please select a namespace"
+ }
+diff --git a/web/src/pages/logs-detail-page.tsx b/web/src/pages/logs-detail-page.tsx
+index ca538dd..cb96e60 100644
+--- a/web/src/pages/logs-detail-page.tsx
++++ b/web/src/pages/logs-detail-page.tsx
+@@ -35,7 +35,7 @@ import { FC, memo, useEffect, useRef, useState } from 'react';
+ /*
+ This comment creates an entry in the translations catalogue for console extensions
+ 
+-t('plugin__logging-view-plugin~Aggregated Logs')
++t('plugin__logging-view-plugin~Logs explorer')
+ 
+ */
+ 
