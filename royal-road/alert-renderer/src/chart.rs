@@ -2,10 +2,12 @@
 //! sized for a Discord embed (dark theme), in-process with tiny-skia and an
 //! embedded font.
 
+use std::borrow::Cow;
+
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 use tiny_skia::{Color, Paint, PathBuilder, Pixmap, Rect, Stroke, StrokeDash, Transform};
 
-use crate::expr::CmpOp;
+use crate::expr::{CmpOp, Matching};
 use crate::fetch::Series;
 use crate::labels;
 use crate::payload::{Labels, Severity};
@@ -67,7 +69,7 @@ pub struct Spec<'a> {
 
 #[derive(Debug)]
 pub struct Line<'a> {
-    pub series: &'a Series,
+    pub series: Cow<'a, Series>,
     pub colour: Rgb,
     pub dashed: bool,
     /// In the legend when set.
@@ -85,96 +87,187 @@ fn belongs_loosely(series: &Labels, alert: &Labels) -> bool {
     series.iter().all(|(k, v)| labels::is_dropped(k) || labels::is_folded(k) || alert.get(k) == Some(v))
 }
 
+/// Whether a series of an `and`/`unless` guard matches the alert under the
+/// operator's matching. Without `on (...)`, scrape labels are ignored, as
+/// when colouring series.
+pub fn guard_matches(series: &Labels, alert: &Labels, matching: &Matching) -> bool {
+    match matching {
+        Matching::On(keys) => keys.iter().all(|k| series.get(k) == alert.get(k)),
+        Matching::Ignoring(keys) => series.iter().all(|(k, v)| {
+            labels::is_dropped(k) || labels::is_folded(k) || keys.contains(k) || alert.get(k) == Some(v)
+        }),
+        Matching::All => belongs_loosely(series, alert),
+    }
+}
+
 fn peak(s: &Series) -> f64 {
     s.points.iter().map(|p| p.1).fold(f64::MIN, f64::max)
 }
 
-/// The lines to draw, back to front, and how many coloured candidates did
-/// not fit. Series of the notification's alerts get colours in alert order
+/// Series joined where one ends before the next begins and their labels
+/// agree wherever both have one: a relabel that adds or drops a label ends a
+/// series and starts another for the same thing. A joined series keeps the
+/// labels its pieces share; series that overlap in time stay apart.
+fn join_in_time(mut group: Vec<&Series>) -> Vec<Cow<'_, Series>> {
+    let first = |s: &Series| s.points.first().map_or(0, |p| p.0);
+    let last = |s: &Series| s.points.last().map_or(0, |p| p.0);
+    let agree = |a: &Series, b: &Series| a.labels.iter().all(|(k, v)| b.labels.get(k).is_none_or(|w| w == v));
+    group.sort_by_key(|s| first(s));
+    let mut chains: Vec<Vec<&Series>> = Vec::new();
+    for s in group {
+        let follows = |c: &&mut Vec<&Series>| {
+            c.last().is_some_and(|l| last(l) < first(s)) && c.iter().all(|p| agree(p, s))
+        };
+        match chains.iter_mut().find(follows) {
+            Some(c) => c.push(s),
+            None => chains.push(vec![s]),
+        }
+    }
+    chains
+        .into_iter()
+        .map(|c| {
+            if let [one] = c[..] {
+                return Cow::Borrowed(one);
+            }
+            let mut labels = c[0].labels.clone();
+            labels.retain(|k, v| c.iter().all(|s| s.labels.get(k) == Some(v)));
+            let points = c.iter().flat_map(|s| s.points.iter().copied()).collect();
+            Cow::Owned(Series { labels, points })
+        })
+        .collect()
+}
+
+/// The lines to draw, back to front, and how many series (joined as
+/// lines are) are not drawn. Series of the notification's alerts get colours in alert order
 /// (if none match, the highest do); other series are drawn faint, the
-/// highest `max_series` of them. Threshold series are dashed in the colour
-/// of the series they match.
+/// highest `max_series` of them. A series that continues another under new
+/// labels is drawn as one line with it. Threshold series are dashed in the
+/// colour of the series they match.
 pub fn lines<'a>(spec: &'a Spec) -> (Vec<Line<'a>>, usize) {
-    let mut coloured: Vec<&Series> = Vec::new();
+    let mut taken: Vec<&Series> = Vec::new();
+    let mut groups: Vec<Vec<&Series>> = Vec::new();
     // Exact first; if no series matches, without scrape labels (`instance`,
     // `job`...), which differ when the alert came from another scrape.
     for strict in [true, false] {
         for alert in &spec.alerts {
+            let mut group = Vec::new();
             for s in &spec.primary {
                 let ok = if strict { belongs(&s.labels, alert) } else { belongs_loosely(&s.labels, alert) };
-                if ok && !coloured.iter().any(|c| std::ptr::eq(*c, s)) {
-                    coloured.push(s);
+                if ok && !taken.iter().any(|c| std::ptr::eq(*c, s)) {
+                    taken.push(s);
+                    group.push(s);
                 }
             }
+            if !group.is_empty() {
+                groups.push(group);
+            }
         }
-        if !coloured.is_empty() {
+        if !groups.is_empty() {
             break;
         }
     }
-    let mut by_peak: Vec<&Series> = spec.primary.iter().collect();
-    by_peak.sort_by(|a, b| peak(b).total_cmp(&peak(a)));
+    let mut coloured: Vec<Cow<Series>> = groups.into_iter().flat_map(join_in_time).collect();
+    let rest: Vec<&Series> =
+        spec.primary.iter().filter(|s| !taken.iter().any(|c| std::ptr::eq(*c, *s))).collect();
+    let mut others = join_in_time(rest);
+    others.sort_by(|a, b| peak(b).total_cmp(&peak(a)));
     if coloured.is_empty() {
-        coloured = by_peak.iter().take(spec.max_series.min(PALETTE.len())).copied().collect();
+        let n = spec.max_series.min(PALETTE.len()).min(others.len());
+        coloured = others.drain(..n).collect();
     }
-    let hidden = coloured.len().saturating_sub(PALETTE.len());
+    let undrawn = coloured.len().saturating_sub(PALETTE.len()) + others.len().saturating_sub(spec.max_series);
     coloured.truncate(PALETTE.len());
 
     let mut out = Vec::new();
-    for s in by_peak.iter().filter(|s| !coloured.iter().any(|c| std::ptr::eq(*c, **s))).take(spec.max_series)
-    {
+    for s in others.into_iter().take(spec.max_series) {
         out.push(Line { series: s, colour: OTHER, dashed: false, label: None });
     }
-    let names = legend_names(&coloured, &spec.primary, &spec.primary_name);
+    let names = legend_names(
+        &coloured.iter().map(|s| &s.labels).collect::<Vec<_>>(),
+        &spec.primary,
+        &spec.primary_name,
+    );
     let mut dashed_drawn = false;
-    for (i, s) in coloured.iter().enumerate() {
+    for (i, (s, name)) in coloured.into_iter().zip(names).enumerate() {
         let colour = PALETTE[i];
         for t in spec
             .threshold_series
             .iter()
             .filter(|t| belongs(&t.labels, &s.labels) || belongs(&s.labels, &t.labels))
         {
-            out.push(Line { series: t, colour, dashed: true, label: None });
+            out.push(Line { series: Cow::Borrowed(t), colour, dashed: true, label: None });
             dashed_drawn = true;
         }
-        out.push(Line { series: s, colour, dashed: false, label: Some(names[i].clone()) });
+        out.push(Line { series: s, colour, dashed: false, label: Some(name) });
     }
     if !dashed_drawn && spec.threshold_series.len() <= 3 {
         for t in &spec.threshold_series {
-            out.push(Line { series: t, colour: TEXT, dashed: true, label: None });
+            out.push(Line { series: Cow::Borrowed(t), colour: TEXT, dashed: true, label: None });
         }
     }
-    (out, hidden)
+    (out, undrawn)
 }
 
-/// Legend text: the values of the labels that tell the query's series
-/// apart (identifying labels first, names before ids), else the query's
-/// metric.
-fn legend_names(coloured: &[&Series], all: &[Series], fallback: &str) -> Vec<String> {
-    let mut keys: Vec<&str> = all.iter().flat_map(|s| s.labels.keys().map(String::as_str)).collect();
+/// Legend text: the value of the label that tells the coloured lines apart
+/// from the most series, the PVC rather than its namespace, and a second
+/// label only when one leaves two lines with the same name. Identifying
+/// labels come before scrape labels. Without such labels, the query's metric.
+fn legend_names(coloured: &[&Labels], all: &[Series], fallback: &str) -> Vec<String> {
+    let mut keys: Vec<&str> = coloured.iter().flat_map(|s| s.keys().map(String::as_str)).collect();
     keys.sort();
     keys.dedup();
-    let mut differing: Vec<&str> = keys
-        .into_iter()
-        .filter(|k| !labels::is_dropped(k))
-        .filter(|k| all.iter().any(|s| s.labels.get(*k) != all[0].labels.get(*k)))
-        .collect();
-    differing.sort_by_key(|k| labels::rank(k));
-    let names: Vec<String> = coloured
-        .iter()
-        .map(|s| {
-            let v: Vec<&str> =
-                differing.iter().filter_map(|k| s.labels.get(*k)).map(String::as_str).take(2).collect();
-            if v.is_empty() { fallback.to_string() } else { v.join(" / ") }
-        })
-        .collect();
+    // One line is told apart from every series; several, from each other.
+    let pool: Vec<&Labels> =
+        if coloured.len() > 1 { coloured.to_vec() } else { all.iter().map(|s| &s.labels).collect() };
+    let distinct = |k: &str| {
+        let mut v: Vec<Option<&String>> = pool.iter().map(|s| s.get(k)).collect();
+        v.sort();
+        v.dedup();
+        v.len()
+    };
+    let mut candidates: Vec<&str> =
+        keys.into_iter().filter(|k| !labels::is_dropped(k) && distinct(k) > 1).collect();
+    candidates.sort_by_key(|k| (labels::is_folded(k), std::cmp::Reverse(distinct(k)), labels::rank(k)));
+    let name = |chosen: &[&str], s: &Labels| {
+        let v: Vec<&str> = chosen.iter().filter_map(|k| s.get(*k)).map(String::as_str).collect();
+        if v.is_empty() { fallback.to_string() } else { v.join(" / ") }
+    };
+    let unique = |chosen: &[&str]| {
+        let names: Vec<String> = coloured.iter().map(|s| name(chosen, s)).collect();
+        names.iter().enumerate().all(|(i, n)| !names[..i].contains(n))
+    };
+    let mut chosen: Vec<&str> = candidates.iter().copied().take(1).collect();
+    if !unique(&chosen)
+        && let Some(k) = candidates.iter().skip(1).find(|k| unique(&[chosen[0], **k]))
+    {
+        chosen.push(k);
+    }
+    let names: Vec<String> = coloured.iter().map(|s| name(&chosen, s)).collect();
     // Sibling pods share a long prefix: `sentry-snuba-consumer-...` and
-    // `sentry-snuba-metrics-consumer-...` become `…consumer-...`, `…metrics-...`.
+    // `sentry-snuba-metrics-consumer-...` become `…consumer-...`, `…metrics-...`,
+    // unless that would leave names that are the same or too short to read.
     let prefix = common_prefix(&names);
+    let strip = prefix >= 8 && unique(&chosen) && names.iter().all(|n| n.len() - prefix >= 4);
     names
         .iter()
-        .map(|n| if prefix >= 8 { format!("…{}", &n[prefix..]) } else { n.clone() })
-        .map(|n| truncate(&n, 34))
+        .map(|n| if strip { format!("…{}", &n[prefix..]) } else { n.clone() })
+        .map(|n| shorten(&n, 34))
         .collect()
+}
+
+/// `s` cut to `max` characters in the middle, where names repeat least:
+/// `vmselect-cachedir…metrics-k8s-stack-0`.
+fn shorten(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s.to_string();
+    }
+    let tail = (max - 1) / 2;
+    let head = max - 1 - tail;
+    let mut out: String = s.chars().take(head).collect();
+    out.push('…');
+    out.extend(s.chars().skip(n - tail));
+    out
 }
 
 /// The length of the common prefix of `names`, cut after a `-`, `_` or `/`.
@@ -476,15 +569,14 @@ pub fn render(spec: &Spec) -> Result<Vec<u8>, String> {
     let mut c = Canvas { pixmap, font };
     c.pixmap.fill(Color::from_rgba8(BG.0, BG.1, BG.2, 255));
 
-    let (lines, hidden) = lines(spec);
+    let (lines, undrawn) = lines(spec);
     let mut notes = vec!["UTC".to_string()];
     if lines.iter().any(|l| l.dashed) {
         notes.push(format!("dashed: {}", truncate(&spec.threshold_name, 30)));
     }
-    let faint = lines.iter().filter(|l| l.colour == OTHER).count() + hidden;
-    let omitted = spec.primary.len().saturating_sub(lines.iter().filter(|l| !l.dashed).count());
-    if faint + omitted > 0 {
-        notes.push(format!("{} other series", faint + omitted));
+    let others = lines.iter().filter(|l| l.colour == OTHER).count() + undrawn;
+    if others > 0 {
+        notes.push(format!("{others} other series"));
     }
     let notes = notes.join(" · ");
     let legend: Vec<(&Line, f32)> = lines
@@ -564,7 +656,7 @@ pub fn render(spec: &Spec) -> Result<Vec<u8>, String> {
             runs
         };
         let (alpha, width) = if l.colour == OTHER { (200, 2.0) } else { (255, 3.0) };
-        for run in pts(l.series) {
+        for run in pts(&l.series) {
             c.polyline(&run, l.colour, alpha, width, l.dashed);
         }
     }
@@ -645,8 +737,8 @@ mod tests {
             vec![series(&[("model", "b")], &[1.0]), series(&[("model", "a")], &[1.0])],
             vec![&alert],
         );
-        let (lines, hidden) = lines(&s);
-        assert_eq!(hidden, 0);
+        let (lines, undrawn) = lines(&s);
+        assert_eq!(undrawn, 0);
         let coloured: Vec<_> = lines.iter().filter(|l| l.colour != OTHER).collect();
         assert_eq!(coloured.len(), 2);
         assert!(coloured[0].dashed && coloured[0].series.labels["model"] == "b");
@@ -743,5 +835,130 @@ mod tests {
         let p = PALETTE[0];
         assert!(decoded.pixels().iter().any(|px| (px.red(), px.green(), px.blue()) == (p.0, p.1, p.2)));
         render(&spec(vec![], vec![], vec![])).unwrap();
+    }
+
+    fn labels(pairs: &[(&str, &str)]) -> Labels {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn at(pairs: &[(&str, &str)], from_min: i64, values: &[f64]) -> Series {
+        Series {
+            labels: labels(pairs),
+            points: values.iter().enumerate().map(|(i, v)| ((from_min + i as i64) * 60_000, *v)).collect(),
+        }
+    }
+
+    const PVC: &str = "vmselect-cachedir-vmselect-vm-victoria-metrics-k8s-stack-0";
+
+    #[test]
+    fn a_series_continued_under_a_new_label_is_one_line() {
+        // At 12:10 a relabel added `node`: the PVC's series ends and another begins.
+        let alert = labels(&[
+            ("alertname", "PersistentVolumeUsageNearFull"),
+            ("namespace", "mon"),
+            ("node", "m2"),
+            ("persistentvolumeclaim", PVC),
+        ]);
+        let before = at(&[("namespace", "mon"), ("persistentvolumeclaim", PVC)], 0, &[0.1, 0.1]);
+        let after =
+            at(&[("namespace", "mon"), ("node", "m2"), ("persistentvolumeclaim", PVC)], 3, &[0.1, 0.85]);
+        let other =
+            |pvc: &str, from: i64| at(&[("namespace", "mon"), ("persistentvolumeclaim", pvc)], from, &[0.5]);
+        let mut s = spec(vec![before, after, other("data-a", 0), other("data-b", 0)], vec![], vec![&alert]);
+        s.primary.push(at(
+            &[("namespace", "mon"), ("node", "m2"), ("persistentvolumeclaim", "data-a")],
+            3,
+            &[0.5],
+        ));
+        let (lines, undrawn) = lines(&s);
+        assert_eq!(undrawn, 0);
+        let coloured: Vec<_> = lines.iter().filter(|l| l.colour != OTHER).collect();
+        assert_eq!(coloured.len(), 1, "one PVC, one line");
+        assert_eq!(coloured[0].series.points.len(), 4);
+        assert_eq!(
+            coloured[0].series.labels,
+            labels(&[("namespace", "mon"), ("persistentvolumeclaim", PVC)])
+        );
+        assert_eq!(
+            coloured[0].label.as_deref(),
+            Some("vmselect-cachedir…rics-k8s-stack-0"),
+            "the PVC, not its namespace"
+        );
+        assert_eq!(
+            lines.iter().filter(|l| l.colour == OTHER).count(),
+            2,
+            "data-a's two pieces are one faint line"
+        );
+    }
+
+    #[test]
+    fn series_of_one_alert_that_overlap_in_time_stay_apart() {
+        let alert = labels(&[("namespace", "mon"), ("pod", "a")]);
+        let both = |second_from: i64| {
+            spec(
+                vec![
+                    at(&[("namespace", "mon")], 0, &[1.0, 1.0]),
+                    at(&[("pod", "a")], second_from, &[2.0, 2.0]),
+                ],
+                vec![],
+                vec![&alert],
+            )
+        };
+        let coloured = |s: &Spec| lines(s).0.iter().filter(|l| l.colour != OTHER).count();
+        assert_eq!(coloured(&both(1)), 2, "both belong to the alert, but overlap");
+        assert_eq!(coloured(&both(2)), 1, "one after the other, labels agreeing");
+        let s = spec(vec![at(&[("pod", "a")], 0, &[1.0]), at(&[("pod", "b")], 1, &[2.0])], vec![], vec![]);
+        assert_eq!(lines(&s).0.len(), 2, "disagreeing labels are not joined, even one after the other");
+    }
+
+    #[test]
+    fn legends_name_what_tells_lines_apart() {
+        let all = |sets: &[&[(&str, &str)]]| sets.iter().map(|p| at(p, 0, &[1.0])).collect::<Vec<_>>();
+        let series = all(&[
+            &[("namespace", "mon"), ("persistentvolumeclaim", "vm-0")],
+            &[("namespace", "mon"), ("persistentvolumeclaim", "vm-1")],
+            &[("namespace", "db"), ("persistentvolumeclaim", "pg-0")],
+        ]);
+        let refs: Vec<&Labels> = series.iter().map(|s| &s.labels).collect();
+        assert_eq!(legend_names(&refs[..2], &series, "m"), ["vm-0", "vm-1"], "the namespace is the same");
+        assert_eq!(legend_names(&refs[2..], &series, "m"), ["pg-0"]);
+        // When one label leaves two lines with the same name, a second tells them apart.
+        let series = all(&[
+            &[("namespace", "a"), ("pod", "web-0")],
+            &[("namespace", "a"), ("pod", "web-1")],
+            &[("namespace", "b"), ("pod", "web-0")],
+        ]);
+        let refs: Vec<&Labels> = series.iter().map(|s| &s.labels).collect();
+        assert_eq!(legend_names(&refs, &series, "m"), ["a / web-0", "a / web-1", "b / web-0"]);
+        // Never a bare common-suffix such as `…0`.
+        let long = "sentry-seaweedfs-data-sentry-seaweedfs-filer";
+        let series = all(&[&[("pod", &format!("{long}-0"))], &[("pod", &format!("{long}-1"))]]);
+        let refs: Vec<&Labels> = series.iter().map(|s| &s.labels).collect();
+        let names = legend_names(&refs, &series, "m");
+        assert!(names.iter().all(|n| n.chars().count() > 4 && n.ends_with(['0', '1'])), "{names:?}");
+    }
+
+    #[test]
+    fn guard_series_match_by_the_operators_labels() {
+        let alert = labels(&[
+            ("namespace", "mon"),
+            ("persistentvolumeclaim", "p"),
+            ("instance", "1.2.3.4"),
+            ("node", "m2"),
+        ]);
+        let guard = labels(&[("namespace", "mon"), ("persistentvolumeclaim", "p"), ("instance", "5.6.7.8")]);
+        assert!(guard_matches(&guard, &alert, &Matching::All), "scrape labels aside");
+        assert!(!guard_matches(&labels(&[("persistentvolumeclaim", "q")]), &alert, &Matching::All));
+        let on = Matching::On(vec!["namespace".into()]);
+        assert!(guard_matches(&labels(&[("namespace", "mon"), ("extra", "x")]), &alert, &on));
+        let ignoring = Matching::Ignoring(vec!["extra".into()]);
+        assert!(guard_matches(&labels(&[("namespace", "mon"), ("extra", "x")]), &alert, &ignoring));
+        assert!(!guard_matches(&labels(&[("namespace", "mon"), ("extra", "x")]), &alert, &Matching::All));
+    }
+
+    #[test]
+    fn shortening_keeps_both_ends() {
+        assert_eq!(shorten(PVC, 34), "vmselect-cachedir…rics-k8s-stack-0");
+        assert_eq!(shorten("short", 34), "short");
     }
 }

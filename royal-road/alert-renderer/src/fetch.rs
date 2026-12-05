@@ -124,6 +124,26 @@ impl Sources {
             .filter(|s| !s.points.is_empty())
             .collect())
     }
+
+    /// The label sets of `query`'s series at `at`.
+    pub fn instant(&self, query: &str, at: Millis, deadline: Instant) -> Result<Vec<Labels>, String> {
+        #[derive(Deserialize)]
+        struct Resp {
+            data: Data,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            result: Vec<Item>,
+        }
+        #[derive(Deserialize)]
+        struct Item {
+            #[serde(default)]
+            metric: BTreeMap<String, String>,
+        }
+        let url = format!("{}/api/v1/query?query={}&time={}", self.vmselect, enc(query), at / 1000);
+        let resp: Resp = self.get_json(&url, RANGE_LIMIT, deadline)?;
+        Ok(resp.data.result.into_iter().map(|i| i.metric).collect())
+    }
 }
 
 #[derive(Deserialize)]

@@ -50,12 +50,116 @@ pub enum Threshold {
     Series { op: CmpOp, query: String },
 }
 
+/// One `or` branch: an operand compared with its thresholds, and the
+/// right-hand sides of the `and`, `unless`, `if` and `ifnot` that decide
+/// where it can fire. A rule without `or` has one branch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Branch {
+    /// The charted operand: the comparison's unfiltered left side.
+    pub query: String,
+    pub thresholds: Vec<Threshold>,
+    pub guards: Vec<Guard>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Guard {
+    /// `unless` and `ifnot`: the branch fires only where the guard has no series.
+    pub negated: bool,
+    pub query: String,
+    pub matching: Matching,
+}
+
+/// The label matching of a guard's operator.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Matching {
+    /// No modifier: every label.
+    All,
+    On(Vec<String>),
+    Ignoring(Vec<String>),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChartPlan {
-    /// Queries whose series are the alert's values (more than one only for
-    /// `a < 3 or b < 3`).
-    pub queries: Vec<String>,
-    pub thresholds: Vec<Threshold>,
+    pub branches: Vec<Branch>,
+}
+
+impl ChartPlan {
+    /// The queries whose series are the alert's values, each once: branches
+    /// with the same operand (whitespace aside) share a query.
+    pub fn queries(&self) -> Vec<String> {
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        for b in &self.branches {
+            let n = normalised(&b.query);
+            if !seen.contains(&n) {
+                seen.push(n);
+                out.push(b.query.clone());
+            }
+        }
+        out
+    }
+
+    /// Every branch's thresholds, each once.
+    pub fn thresholds(&self) -> Vec<Threshold> {
+        let mut out: Vec<Threshold> = Vec::new();
+        for t in self.branches.iter().flat_map(|b| &b.thresholds) {
+            if !out.contains(t) {
+                out.push(t.clone());
+            }
+        }
+        out
+    }
+
+    /// Whether some branch has a guard that only a query can settle.
+    pub fn has_guarded_branches(&self) -> bool {
+        self.branches.len() > 1 && self.branches.iter().any(|b| !b.guards.is_empty())
+    }
+
+    /// The thresholds to draw when `applies[i]` says whether branch `i` can
+    /// fire for the alert. A branch that cannot fire draws no line. Of the
+    /// bounds other branches put on the same operand in the same direction,
+    /// only the one crossed first is drawn: with `x > 0.9 or x > 0.75` the
+    /// alert fires at 0.75. When no branch applies, every branch counts.
+    pub fn lines(&self, applies: &[bool]) -> Vec<Threshold> {
+        let all = !applies.iter().any(|a| *a);
+        let live: Vec<(usize, &Branch)> =
+            self.branches.iter().enumerate().filter(|(i, _)| all || applies.get(*i) == Some(&true)).collect();
+        let mut out: Vec<Threshold> = Vec::new();
+        for (i, b) in &live {
+            let norm = normalised(&b.query);
+            for t in &b.thresholds {
+                let beaten = live.iter().any(|(j, other)| {
+                    j != i
+                        && normalised(&other.query) == norm
+                        && other.thresholds.iter().any(|o| tighter(o, t))
+                });
+                if !beaten && !out.contains(t) {
+                    out.push(t.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// `a` is crossed before `b`: both scalar bounds in the same direction, `a` nearer.
+fn tighter(a: &Threshold, b: &Threshold) -> bool {
+    use CmpOp::*;
+    let (Threshold::Scalar { op: oa, value: va }, Threshold::Scalar { op: ob, value: vb }) = (a, b) else {
+        return false;
+    };
+    match (oa, ob) {
+        (Gt | Ge, Gt | Ge) => va < vb,
+        (Lt | Le, Lt | Le) => va > vb,
+        _ => false,
+    }
+}
+
+/// `q` with its tokens separated by single spaces, to compare queries
+/// written with different whitespace or outer brackets.
+pub fn normalised(q: &str) -> String {
+    let q = strip_parens(q);
+    lex(q).iter().map(|t| &q[t.start..t.end]).collect::<Vec<_>>().join(" ")
 }
 
 /// What to chart for `expr`.
@@ -66,7 +170,8 @@ pub fn plan(expr: &str) -> ChartPlan {
 
 fn analyse(e: &str) -> ChartPlan {
     let e = strip_parens(e);
-    let whole = || ChartPlan { queries: vec![e.to_string()], thresholds: vec![] };
+    let whole =
+        || ChartPlan { branches: vec![Branch { query: e.to_string(), thresholds: vec![], guards: vec![] }] };
     let ops = top_level_ops(e);
     let Some(lowest) = ops.iter().map(|o| o.kind.priority()).min() else {
         return unwrap_min_max(e).unwrap_or_else(whole);
@@ -76,9 +181,22 @@ fn analyse(e: &str) -> ChartPlan {
     let root = at[at.len() - 1];
     let (lhs, rhs) = (&e[..root.start], &e[root.end..]);
     match root.kind {
-        // The value of `a default b`, `a if b`, `a and b` and `a unless b`
-        // comes from `a`.
-        OpKind::Default | OpKind::If | OpKind::And => analyse(lhs),
+        // The value of `a default b` comes from `a`.
+        OpKind::Default => analyse(lhs),
+        // So does that of `a if b`, `a and b` and `a unless b`; `b` decides where.
+        OpKind::If | OpKind::And => {
+            let mut p = analyse(lhs);
+            let word = e[root.start..].split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or_default();
+            let guard = Guard {
+                negated: matches!(word.to_ascii_lowercase().as_str(), "unless" | "ifnot"),
+                query: strip_parens(rhs).to_string(),
+                matching: matching(&e[root.start..root.end]),
+            };
+            for b in &mut p.branches {
+                b.guards.push(guard.clone());
+            }
+            p
+        }
         OpKind::Or => {
             let mut branches = Vec::new();
             let mut from = 0;
@@ -87,26 +205,13 @@ fn analyse(e: &str) -> ChartPlan {
                 from = op.end;
             }
             branches.push(&e[from..]);
-            // `a > 1 or b < 2`: every branch's series with every line, as
+            // `a > 1 or b < 2`: every branch's series with its lines, as
             // long as each branch is a comparison.
             let plans: Vec<ChartPlan> = branches.iter().map(|b| analyse(b)).collect();
-            if plans.iter().any(|p| p.thresholds.is_empty()) {
+            if plans.iter().any(|p| p.thresholds().is_empty()) {
                 return whole();
             }
-            let mut out = ChartPlan { queries: vec![], thresholds: vec![] };
-            for p in plans {
-                for q in p.queries {
-                    if !out.queries.contains(&q) {
-                        out.queries.push(q);
-                    }
-                }
-                for t in p.thresholds {
-                    if !out.thresholds.contains(&t) {
-                        out.thresholds.push(t);
-                    }
-                }
-            }
-            out
+            ChartPlan { branches: plans.into_iter().flat_map(|p| p.branches).collect() }
         }
         OpKind::Cmp(op) => {
             if let Some(value) = constant(rhs) {
@@ -120,6 +225,40 @@ fn analyse(e: &str) -> ChartPlan {
         }
         OpKind::Arith => whole(),
     }
+}
+
+/// The matching of `and on (a, b)` or `unless ignoring (c)`.
+fn matching(op: &str) -> Matching {
+    let toks = lex(op);
+    let word = |i: usize| match toks.get(i).map(|t| &t.kind) {
+        Some(Tok::Word(w)) => Some(w.as_str()),
+        _ => None,
+    };
+    let Some(at) = (0..toks.len()).find(|i| matches!(word(*i), Some("on" | "ignoring"))) else {
+        return Matching::All;
+    };
+    let mut labels = Vec::new();
+    for t in toks.iter().skip(at + 2) {
+        match t.kind {
+            Tok::Close => break,
+            Tok::Word(_) => labels.push(op[t.start..t.end].to_string()),
+            _ => {}
+        }
+    }
+    if word(at) == Some("on") { Matching::On(labels) } else { Matching::Ignoring(labels) }
+}
+
+/// `a / b` and `a - b`: the two sides of a top-level ratio or difference.
+pub fn ratio(q: &str) -> Option<(&str, &'static str, &str)> {
+    let q = strip_parens(q);
+    let ops = top_level_ops(q);
+    let [op] = &ops[..] else { return None };
+    let sym = match (op.kind, &q[op.start..op.start + 1]) {
+        (OpKind::Arith, "/") => "/",
+        (OpKind::Arith, "-") => "-",
+        _ => return None,
+    };
+    Some((strip_parens(&q[..op.start]), sym, strip_parens(&q[op.end..])))
 }
 
 /// `max by (x) (a == 1)` charts `max by (x) (a)` with the line at 1: `min`
@@ -163,18 +302,25 @@ fn unwrap_min_max(e: &str) -> Option<ChartPlan> {
     let (prefix, inner, suffix) =
         (&e[..toks[open].end], &e[toks[open].end..toks[close].start], &e[toks[close].start..]);
     let p = analyse(inner);
-    if p.thresholds.is_empty() {
+    if p.thresholds().is_empty() {
         return None;
     }
     let wrap = |q: &str| format!("{prefix}{q}{suffix}");
     Some(ChartPlan {
-        queries: p.queries.iter().map(|q| wrap(q)).collect(),
-        thresholds: p
-            .thresholds
+        branches: p
+            .branches
             .into_iter()
-            .map(|t| match t {
-                Threshold::Series { op, query } => Threshold::Series { op, query: wrap(&query) },
-                scalar => scalar,
+            .map(|b| Branch {
+                query: wrap(&b.query),
+                thresholds: b
+                    .thresholds
+                    .into_iter()
+                    .map(|t| match t {
+                        Threshold::Series { op, query } => Threshold::Series { op, query: wrap(&query) },
+                        scalar => scalar,
+                    })
+                    .collect(),
+                guards: b.guards,
             })
             .collect(),
     })
@@ -191,9 +337,11 @@ fn with_threshold(side: &str, threshold: Threshold) -> ChartPlan {
     let mut plan = if chained {
         analyse(side)
     } else {
-        ChartPlan { queries: vec![side.to_string()], thresholds: vec![] }
+        ChartPlan { branches: vec![Branch { query: side.to_string(), thresholds: vec![], guards: vec![] }] }
     };
-    plan.thresholds.push(threshold);
+    for b in &mut plan.branches {
+        b.thresholds.push(threshold.clone());
+    }
     plan
 }
 
@@ -661,8 +809,8 @@ mod tests {
     #[test]
     fn scalar_on_the_right() {
         let p = plan("up{job=\"a\"} == 0");
-        assert_eq!(p.queries, ["up{job=\"a\"}"]);
-        assert_eq!(p.thresholds, [scalar(CmpOp::Eq, 0.0)]);
+        assert_eq!(p.queries(), ["up{job=\"a\"}"]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Eq, 0.0)]);
     }
 
     #[test]
@@ -676,56 +824,56 @@ mod tests {
             ("!=", CmpOp::Ne),
         ] {
             let p = plan(&format!("some_metric {sym} 5"));
-            assert_eq!(p.queries, ["some_metric"], "{sym}");
-            assert_eq!(p.thresholds, [scalar(op, 5.0)], "{sym}");
+            assert_eq!(p.queries(), ["some_metric"], "{sym}");
+            assert_eq!(p.thresholds(), [scalar(op, 5.0)], "{sym}");
         }
     }
 
     #[test]
     fn scalar_on_the_left_flips_the_operator() {
         let p = plan("0.9 < rate(x[5m])");
-        assert_eq!(p.queries, ["rate(x[5m])"]);
-        assert_eq!(p.thresholds, [scalar(CmpOp::Gt, 0.9)]);
+        assert_eq!(p.queries(), ["rate(x[5m])"]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Gt, 0.9)]);
         let p = plan("5 >= x");
-        assert_eq!(p.thresholds, [scalar(CmpOp::Le, 5.0)]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Le, 5.0)]);
     }
 
     #[test]
     fn constant_expressions() {
-        assert_eq!(plan("x > 0.05 * 100").thresholds, [scalar(CmpOp::Gt, 5.0)]);
-        assert_eq!(plan("x > -1").thresholds, [scalar(CmpOp::Gt, -1.0)]);
-        assert_eq!(plan("x > (2 + 1)").thresholds, [scalar(CmpOp::Gt, 3.0)]);
-        assert_eq!(plan("x > 1e3").thresholds, [scalar(CmpOp::Gt, 1000.0)]);
-        assert_eq!(plan("x > 5m").thresholds, [scalar(CmpOp::Gt, 300.0)]);
-        assert_eq!(plan("x < 2Gi").thresholds, [scalar(CmpOp::Lt, 2147483648.0)]);
-        assert_eq!(plan("x > bool 3").thresholds, [scalar(CmpOp::Gt, 3.0)]);
+        assert_eq!(plan("x > 0.05 * 100").thresholds(), [scalar(CmpOp::Gt, 5.0)]);
+        assert_eq!(plan("x > -1").thresholds(), [scalar(CmpOp::Gt, -1.0)]);
+        assert_eq!(plan("x > (2 + 1)").thresholds(), [scalar(CmpOp::Gt, 3.0)]);
+        assert_eq!(plan("x > 1e3").thresholds(), [scalar(CmpOp::Gt, 1000.0)]);
+        assert_eq!(plan("x > 5m").thresholds(), [scalar(CmpOp::Gt, 300.0)]);
+        assert_eq!(plan("x < 2Gi").thresholds(), [scalar(CmpOp::Lt, 2147483648.0)]);
+        assert_eq!(plan("x > bool 3").thresholds(), [scalar(CmpOp::Gt, 3.0)]);
     }
 
     #[test]
     fn subtraction_binds_tighter_than_the_comparison() {
         let p = plan("a - b > 0");
-        assert_eq!(p.queries, ["a - b"]);
-        assert_eq!(p.thresholds, [scalar(CmpOp::Gt, 0.0)]);
+        assert_eq!(p.queries(), ["a - b"]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Gt, 0.0)]);
     }
 
     #[test]
     fn vector_on_the_right_with_matching_modifiers_is_a_line() {
         let p = plan("x > on() group_left vector(7)");
-        assert_eq!(p.queries, ["x"]);
-        assert_eq!(p.thresholds, [scalar(CmpOp::Gt, 7.0)]);
+        assert_eq!(p.queries(), ["x"]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Gt, 7.0)]);
     }
 
     #[test]
     fn two_vectors_draw_the_right_side_dashed() {
         let p = plan("max by (m) (running{job=\"g\"})\n  < max by (m) (desired{job=\"g\"})\n");
-        assert_eq!(p.queries, ["max by (m) (running{job=\"g\"})"]);
+        assert_eq!(p.queries(), ["max by (m) (running{job=\"g\"})"]);
         assert_eq!(
-            p.thresholds,
+            p.thresholds(),
             [Threshold::Series { op: CmpOp::Lt, query: "max by (m) (desired{job=\"g\"})".into() }]
         );
         let p = plan("a * on(x) group_left(y) b > on(x) group_left c");
-        assert_eq!(p.queries, ["a * on(x) group_left(y) b"]);
-        assert_eq!(p.thresholds, [Threshold::Series { op: CmpOp::Gt, query: "c".into() }]);
+        assert_eq!(p.queries(), ["a * on(x) group_left(y) b"]);
+        assert_eq!(p.thresholds(), [Threshold::Series { op: CmpOp::Gt, query: "c".into() }]);
     }
 
     #[test]
@@ -734,93 +882,96 @@ mod tests {
             "(\n  sum by (namespace, ingress) (rate(r{status=~\"5..\"}[5m]))\n  /\n  sum by (namespace, ingress) (rate(r[5m]))\n) > 0.02\nand on (namespace, ingress)\nsum by (namespace, ingress) (rate(r[5m])) > 1",
         );
         assert_eq!(
-            p.queries,
+            p.queries(),
             [
                 "sum by (namespace, ingress) (rate(r{status=~\"5..\"}[5m]))\n  /\n  sum by (namespace, ingress) (rate(r[5m]))"
             ]
         );
-        assert_eq!(p.thresholds, [scalar(CmpOp::Gt, 0.02)]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Gt, 0.02)]);
         let p = plan("(up == 0) unless on(job) maintenance == 1");
-        assert_eq!(p.queries, ["up"]);
-        assert_eq!(p.thresholds, [scalar(CmpOp::Eq, 0.0)]);
+        assert_eq!(p.queries(), ["up"]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Eq, 0.0)]);
     }
 
     #[test]
     fn or_with_one_shared_threshold_charts_every_branch() {
         let p = plan("(count(a) or vector(0)) < 3\nor (count(b) or vector(0)) < 3");
-        assert_eq!(p.queries, ["count(a) or vector(0)", "count(b) or vector(0)"]);
-        assert_eq!(p.thresholds, [scalar(CmpOp::Lt, 3.0)]);
+        assert_eq!(p.queries(), ["count(a) or vector(0)", "count(b) or vector(0)"]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Lt, 3.0)]);
     }
 
     #[test]
     fn or_of_comparisons_charts_every_branch_with_every_line() {
         let p = plan("(x > 0.05 and deriv(x[5m]) >= 0) or (x < -0.05 and deriv(x[5m]) <= 0)");
-        assert_eq!(p.queries, ["x"]);
-        assert_eq!(p.thresholds, [scalar(CmpOp::Gt, 0.05), scalar(CmpOp::Lt, -0.05)]);
+        assert_eq!(p.queries(), ["x"]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Gt, 0.05), scalar(CmpOp::Lt, -0.05)]);
         let p = plan("a > 1 or b > 2");
-        assert_eq!(p.queries, ["a", "b"]);
-        assert_eq!(p.thresholds, [scalar(CmpOp::Gt, 1.0), scalar(CmpOp::Gt, 2.0)]);
+        assert_eq!(p.queries(), ["a", "b"]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Gt, 1.0), scalar(CmpOp::Gt, 2.0)]);
     }
 
     #[test]
     fn or_with_a_branch_that_is_not_a_comparison_has_no_threshold() {
         let p = plan("sum(x) == 0 or absent_over_time(x[15m])");
-        assert_eq!(p.queries, ["sum(x) == 0 or absent_over_time(x[15m])"]);
-        assert!(p.thresholds.is_empty());
+        assert_eq!(p.queries(), ["sum(x) == 0 or absent_over_time(x[15m])"]);
+        assert!(p.thresholds().is_empty());
     }
 
     #[test]
     fn no_comparison_no_threshold() {
         for e in ["vector(1)", "absent(up{job=\"x\"})", "rate(x[5m]) * 100", "sum by (a) (x)"] {
             let p = plan(e);
-            assert_eq!(p.queries, [e]);
-            assert!(p.thresholds.is_empty(), "{e}");
+            assert_eq!(p.queries(), [e]);
+            assert!(p.thresholds().is_empty(), "{e}");
         }
     }
 
     #[test]
     fn min_and_max_around_a_comparison_keep_the_line() {
         let p = plan("max by (w) (status{state=\"not_ready\"} == 1)");
-        assert_eq!(p.queries, ["max by (w) (status{state=\"not_ready\"})"]);
-        assert_eq!(p.thresholds, [scalar(CmpOp::Eq, 1.0)]);
+        assert_eq!(p.queries(), ["max by (w) (status{state=\"not_ready\"})"]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Eq, 1.0)]);
         let p = plan("min(max_over_time(ready[5m]) == 0) by (namespace)");
-        assert_eq!(p.queries, ["min(max_over_time(ready[5m])) by (namespace)"]);
-        assert!(plan("sum by (w) (x > 1)").thresholds.is_empty(), "a sum of filtered values is not the sum");
+        assert_eq!(p.queries(), ["min(max_over_time(ready[5m])) by (namespace)"]);
+        assert!(
+            plan("sum by (w) (x > 1)").thresholds().is_empty(),
+            "a sum of filtered values is not the sum"
+        );
     }
 
     #[test]
     fn chained_comparisons_keep_both_lines() {
         let p = plan("x > 1 < 5");
-        assert_eq!(p.queries, ["x"]);
-        assert_eq!(p.thresholds, [scalar(CmpOp::Gt, 1.0), scalar(CmpOp::Lt, 5.0)]);
+        assert_eq!(p.queries(), ["x"]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Gt, 1.0), scalar(CmpOp::Lt, 5.0)]);
     }
 
     #[test]
     fn operators_inside_strings_braces_and_comments_are_ignored() {
         let p = plan("# a > 1 comment\nx{a!=\"b > c\", d=~\"e|f\"} > 2 # tail < 3");
-        assert_eq!(p.queries, ["x{a!=\"b > c\", d=~\"e|f\"}"]);
-        assert_eq!(p.thresholds, [scalar(CmpOp::Gt, 2.0)]);
+        assert_eq!(p.queries(), ["x{a!=\"b > c\", d=~\"e|f\"}"]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Gt, 2.0)]);
         let p = plan("x{a=\"#\"} > 2");
-        assert_eq!(p.queries, ["x{a=\"#\"}"]);
+        assert_eq!(p.queries(), ["x{a=\"#\"}"]);
     }
 
     #[test]
     fn keywords_inside_identifiers_are_not_operators() {
         let p = plan("android_or_unless_total > 1");
-        assert_eq!(p.queries, ["android_or_unless_total"]);
+        assert_eq!(p.queries(), ["android_or_unless_total"]);
         let p = plan("sum by (namespace) (x) offset 5m > 1");
-        assert_eq!(p.queries, ["sum by (namespace) (x) offset 5m"]);
+        assert_eq!(p.queries(), ["sum by (namespace) (x) offset 5m"]);
     }
 
     #[test]
     fn metricsql_default_and_if() {
         let p = plan("(rate(x[5m]) default 0) > 1");
-        assert_eq!(p.queries, ["rate(x[5m]) default 0"]);
+        assert_eq!(p.queries(), ["rate(x[5m]) default 0"]);
         let p = plan("x > 1 default 0");
-        assert_eq!(p.queries, ["x"]);
-        assert_eq!(p.thresholds, [scalar(CmpOp::Gt, 1.0)]);
+        assert_eq!(p.queries(), ["x"]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Gt, 1.0)]);
         let p = plan("x > 1 if y");
-        assert_eq!(p.queries, ["x"]);
+        assert_eq!(p.queries(), ["x"]);
     }
 
     /// Every alerting rule in production (hostnames and IPs replaced) gives a
@@ -838,8 +989,10 @@ mod tests {
         let mut without = vec![];
         for r in &rules {
             let p = plan(&r.expr);
-            assert!(!p.queries.is_empty(), "{}", r.name);
-            for q in p.queries.iter().chain(p.thresholds.iter().filter_map(|t| match t {
+            assert!(!p.queries().is_empty(), "{}", r.name);
+            let guards: Vec<&String> =
+                p.branches.iter().flat_map(|b| b.guards.iter().map(|g| &g.query)).collect();
+            for q in p.queries().iter().chain(guards).chain(p.thresholds().iter().filter_map(|t| match t {
                 Threshold::Series { query, .. } => Some(query),
                 Threshold::Scalar { .. } => None,
             })) {
@@ -847,7 +1000,7 @@ mod tests {
                 assert!(balanced(q), "{}: unbalanced {q:?}", r.name);
                 assert!(!q.contains('#'), "{}: comment left in {q:?}", r.name);
             }
-            if p.thresholds.is_empty() {
+            if p.thresholds().is_empty() {
                 without.push(r.name.as_str());
             } else {
                 with_threshold += 1;
@@ -894,20 +1047,97 @@ mod tests {
             plan(r["expr"].as_str().unwrap())
         };
         let p = get("GPUStackModelUnderReplicated");
-        assert_eq!(p.queries.len(), 1);
-        assert!(p.queries[0].contains("gpustack:model_running_instances"));
-        assert!(matches!(&p.thresholds[..], [Threshold::Series { op: CmpOp::Lt, query }]
+        assert_eq!(p.queries().len(), 1);
+        assert!(p.queries()[0].contains("gpustack:model_running_instances"));
+        assert!(matches!(&p.thresholds()[..], [Threshold::Series { op: CmpOp::Lt, query }]
             if query.contains("gpustack:model_desired_instances")));
         let p = get("CrowdSecAgentDown");
-        assert_eq!(p.thresholds, [scalar(CmpOp::Eq, 0.0)]);
-        assert!(p.queries[0].starts_with("max(up"));
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Eq, 0.0)]);
+        assert!(p.queries()[0].starts_with("max(up"));
         let p = get("CephOSDNearFull");
-        assert_eq!(p.thresholds, [scalar(CmpOp::Ge, 0.75)]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Ge, 0.75)]);
         let p = get("EdgeRouterNodeMetricsMissing");
-        assert_eq!(p.queries.len(), 3);
-        assert_eq!(p.thresholds, [scalar(CmpOp::Lt, 3.0)]);
+        assert_eq!(p.queries().len(), 3);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Lt, 3.0)]);
         let p = get("TargetDown");
-        assert_eq!(p.queries[0], "up");
-        assert_eq!(p.thresholds, [scalar(CmpOp::Eq, 0.0)]);
+        assert_eq!(p.queries()[0], "up");
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Eq, 0.0)]);
+    }
+
+    #[test]
+    fn or_of_guarded_branches_keeps_each_branch_and_its_guard() {
+        let rules: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../testdata/prod-exprs.json")).unwrap();
+        let r = rules.iter().find(|r| r["name"] == "PersistentVolumeUsageNearFull").unwrap();
+        let p = plan(r["expr"].as_str().unwrap());
+        assert_eq!(p.branches.len(), 2);
+        let q = p.queries();
+        assert_eq!(q.len(), 1, "the same ratio in both branches is charted once");
+        assert!(q[0].starts_with("(kubelet_volume_stats_used_bytes") && q[0].contains(") / ("), "{}", q[0]);
+        assert_eq!(p.thresholds(), [scalar(CmpOp::Gt, 0.9), scalar(CmpOp::Gt, 0.75)]);
+        assert!(p.branches[0].guards.is_empty());
+        let [g] = &p.branches[1].guards[..] else { panic!("one guard") };
+        assert!(!g.negated);
+        assert_eq!(g.matching, Matching::All);
+        assert!(
+            g.query.starts_with("(kubelet_volume_stats_capacity_bytes") && g.query.ends_with("< 34359738368")
+        );
+        assert!(p.has_guarded_branches());
+        // A 2 GiB volume: both branches apply, and it fires at 0.75 first.
+        assert_eq!(p.lines(&[true, true]), [scalar(CmpOp::Gt, 0.75)]);
+        // A 64 GiB volume: only the first.
+        assert_eq!(p.lines(&[true, false]), [scalar(CmpOp::Gt, 0.9)]);
+        assert_eq!(p.lines(&[false, false]), [scalar(CmpOp::Gt, 0.75)], "unknown: as if all applied");
+    }
+
+    #[test]
+    fn lines_only_drop_bounds_on_the_same_operand_in_the_same_direction() {
+        let p = plan("x > 0.05 or x < -0.05");
+        assert_eq!(p.lines(&[true, true]), [scalar(CmpOp::Gt, 0.05), scalar(CmpOp::Lt, -0.05)]);
+        let p = plan("a > 1 or b > 2");
+        assert_eq!(p.lines(&[true, true]), [scalar(CmpOp::Gt, 1.0), scalar(CmpOp::Gt, 2.0)]);
+        let p = plan("x < 10 or x <= 20");
+        assert_eq!(p.lines(&[true, true]), [scalar(CmpOp::Le, 20.0)]);
+        assert!(
+            !plan("x > 1 and y").has_guarded_branches(),
+            "one branch: its guard held, or there is no alert"
+        );
+    }
+
+    #[test]
+    fn operands_that_differ_only_in_whitespace_are_one_query() {
+        let p = plan("(foo{a=\"b\"} / bar) > 1 or (foo{ a = \"b\" }\n  /  bar > 2 and baz)");
+        assert_eq!(p.queries(), ["foo{a=\"b\"} / bar"]);
+        assert_eq!(normalised("( a  /\n b )"), normalised("a / b"));
+    }
+
+    #[test]
+    fn guards_keep_their_operator_and_matching() {
+        let p = plan("a > 1 and on (namespace, pvc) b or a > 2 unless ignoring(node) c or (a > 3 ifnot d)");
+        let g: Vec<(&str, bool, &Matching)> = p
+            .branches
+            .iter()
+            .flat_map(|b| &b.guards)
+            .map(|g| (g.query.as_str(), g.negated, &g.matching))
+            .collect();
+        assert_eq!(
+            g,
+            [
+                ("b", false, &Matching::On(vec!["namespace".into(), "pvc".into()])),
+                ("c", true, &Matching::Ignoring(vec!["node".into()])),
+                ("d", true, &Matching::All),
+            ]
+        );
+        let p = plan("(a > 1 or b > 2) and c");
+        assert!(p.branches.iter().all(|b| b.guards.len() == 1), "an outer guard applies to every branch");
+    }
+
+    #[test]
+    fn ratios() {
+        assert_eq!(ratio("(a * on(x) group_left i) / (b)"), Some(("a * on(x) group_left i", "/", "b")));
+        assert_eq!(ratio("a / on(x) b"), Some(("a", "/", "b")));
+        assert_eq!(ratio("a - b"), Some(("a", "-", "b")));
+        assert_eq!(ratio("a * b"), None);
+        assert_eq!(ratio("a / b * 100"), None);
     }
 }

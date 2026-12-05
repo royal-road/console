@@ -97,22 +97,76 @@ fn sources() -> Sources {
 const CONDITION_MAX: usize = 200;
 
 /// The rule's condition: the expression itself without label lists when it
-/// is short, else in words (`running < desired`, `nginx_requests > 0.02`).
+/// is short, else in words, one `or` branch after another:
+/// `used / capacity > 0.9, or > 0.75 when capacity < 32 GiB`.
 fn condition(expr: &str, plan: &expr::ChartPlan) -> Option<String> {
     let full = expr::condensed(expr);
     if !full.is_empty() && full.chars().count() <= CONDITION_MAX {
         return Some(full);
     }
-    let lhs = plan.queries.iter().map(|q| chart::query_name(q)).collect::<Vec<_>>().join(" | ");
-    let parts: Vec<String> = plan
-        .thresholds
-        .iter()
-        .map(|t| match t {
-            Threshold::Scalar { op, value } => format!("{} {}", op.symbol(), chart::format_value(*value)),
-            Threshold::Series { op, query } => format!("{} {}", op.symbol(), chart::query_name(query)),
-        })
-        .collect();
-    (!parts.is_empty()).then(|| format!("{lhs} {}", parts.join(" ")))
+    if plan.thresholds().is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut previous = None;
+    for b in &plan.branches {
+        let operand = expr::normalised(&b.query);
+        let mut words =
+            if previous.as_ref() == Some(&operand) { vec![] } else { vec![operand_name(&b.query)] };
+        previous = Some(operand);
+        words.push(bounds(&b.thresholds));
+        for g in &b.guards {
+            words.push(if g.negated { "unless".into() } else { "when".into() });
+            let p = expr::plan(&g.query);
+            words.push(match &p.branches[..] {
+                [one] if !one.thresholds.is_empty() => {
+                    format!("{} {}", operand_name(&one.query), bounds(&one.thresholds))
+                }
+                _ => chart::query_name(&g.query),
+            });
+        }
+        parts.push(words.join(" "));
+    }
+    Some(parts.join(", or "))
+}
+
+/// `> 1 and < 5`.
+fn bounds(thresholds: &[Threshold]) -> String {
+    let each = thresholds.iter().map(|t| match t {
+        Threshold::Scalar { op, value } => format!("{} {}", op.symbol(), constant_text(*value)),
+        Threshold::Series { op, query } => format!("{} {}", op.symbol(), operand_name(query)),
+    });
+    each.collect::<Vec<_>>().join(" and ")
+}
+
+/// The metric an operand is about; for a ratio or difference of two
+/// metrics, both: `kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes`.
+fn operand_name(q: &str) -> String {
+    if let Some((a, op, b)) = expr::ratio(q) {
+        let (a, b) = (chart::query_name(a), chart::query_name(b));
+        if a != b {
+            return format!("{a} {op} {b}");
+        }
+    }
+    chart::query_name(q)
+}
+
+/// A constant as a reader would write it: whole mebibytes and up as bytes
+/// (`32 GiB`), anything else as on the chart's axis.
+fn constant_text(v: f64) -> String {
+    const UNITS: [(f64, &str); 4] = [
+        (1_125_899_906_842_624.0, "PiB"),
+        (1_099_511_627_776.0, "TiB"),
+        (1_073_741_824.0, "GiB"),
+        (1_048_576.0, "MiB"),
+    ];
+    if v.abs() >= 1_048_576.0
+        && v % 1_048_576.0 == 0.0
+        && let Some((size, unit)) = UNITS.iter().find(|(size, _)| v.abs() >= *size)
+    {
+        return format!("{} {unit}", chart::format_value(v / size));
+    }
+    chart::format_value(v)
 }
 
 /// The chart's time range: from `lookback` before the first start to now, or
@@ -141,19 +195,21 @@ fn chart_for(
 ) -> Result<Vec<u8>, String> {
     let (start, end) = window(section, cfg, now);
     let mut primary = Vec::new();
-    for q in plan.queries.iter().take(3) {
+    let queries = plan.queries();
+    for q in queries.iter().take(3) {
         primary.extend(src.range(q, start, end, deadline).map_err(|e| format!("query failed ({e})"))?);
     }
+    let applies = applicable_branches(section, plan, src, end, deadline);
     let mut threshold_series = Vec::new();
     let mut threshold_name = String::new();
     let mut scalars = Vec::new();
-    for t in &plan.thresholds {
+    for t in plan.lines(&applies) {
         match t {
-            Threshold::Scalar { op, value } => scalars.push((*op, *value)),
+            Threshold::Scalar { op, value } => scalars.push((op, value)),
             Threshold::Series { query, .. } => {
                 // A failed right-hand side still leaves a useful chart.
-                threshold_series.extend(src.range(query, start, end, deadline).unwrap_or_default());
-                threshold_name = chart::query_name(query);
+                threshold_series.extend(src.range(&query, start, end, deadline).unwrap_or_default());
+                threshold_name = chart::query_name(&query);
             }
         }
     }
@@ -163,7 +219,7 @@ fn chart_for(
         severity: section.severity(),
         firing: section.alerts.iter().filter_map(|a| Some((a.starts_ms()?, a.ended_ms()))).collect(),
         primary,
-        primary_name: chart::query_name(&plan.queries[0]),
+        primary_name: chart::query_name(&queries[0]),
         threshold_series,
         threshold_name,
         scalars,
@@ -171,6 +227,46 @@ fn chart_for(
         max_series: cfg.max_series,
     };
     chart::render(&spec).map_err(|e| format!("rendering failed ({e})"))
+}
+
+/// Which `or` branches can fire for the section's alerts: a branch applies
+/// when, at the first alert's start or at `end` (the last end, or now),
+/// each of its guards has a series matching an alert (`and`, `if`) or none
+/// (`unless`, `ifnot`). A guard that cannot be queried counts as met, so
+/// its threshold stays on the chart.
+fn applicable_branches(
+    section: &Section,
+    plan: &expr::ChartPlan,
+    src: &Sources,
+    end: Millis,
+    deadline: Instant,
+) -> Vec<bool> {
+    let mut applies = vec![true; plan.branches.len()];
+    if !plan.has_guarded_branches() {
+        return applies;
+    }
+    let first = section.alerts.iter().filter_map(|a| a.starts_ms()).min().unwrap_or(end);
+    let last = section.alerts.iter().map(|a| a.ended_ms().unwrap_or(end)).max().unwrap_or(end).min(end);
+    let instants = if first == last { vec![first] } else { vec![first, last] };
+    let mut met: Vec<(String, Millis, bool)> = Vec::new();
+    for (i, b) in plan.branches.iter().enumerate() {
+        applies[i] = instants.iter().any(|&at| {
+            b.guards.iter().all(|g| {
+                if let Some((_, _, m)) = met.iter().find(|(q, t, _)| *q == g.query && *t == at) {
+                    return *m != g.negated;
+                }
+                let found = match src.instant(&g.query, at, deadline) {
+                    Ok(series) => series.iter().any(|s| {
+                        section.alerts.iter().any(|a| chart::guard_matches(s, &a.labels, &g.matching))
+                    }),
+                    Err(_) => return true,
+                };
+                met.push((g.query.clone(), at, found));
+                found != g.negated
+            })
+        });
+    }
+    applies
 }
 
 /// The Discord message and its attachments for a notification. Charts not
@@ -445,5 +541,93 @@ mod tests {
         let long = format!("{} > 0.02", ["sum(rate(nginx_ingress_controller_requests[5m]))"; 5].join(" + "));
         assert_eq!(c(&long).as_deref(), Some("nginx_ingress_controller_requests > 0.02"));
         assert_eq!(c("absent(up{job=\"mgr\"})").as_deref(), Some("absent(up{job=\"mgr\"})"));
+    }
+
+    fn pvc_rule() -> String {
+        let rules: Vec<Value> = serde_json::from_str(include_str!("../testdata/prod-exprs.json")).unwrap();
+        let r = rules.iter().find(|r| r["name"] == "PersistentVolumeUsageNearFull").unwrap();
+        r["expr"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn or_branches_in_words_each_with_its_guard() {
+        let e = pvc_rule();
+        assert_eq!(
+            condition(&e, &expr::plan(&e)).as_deref(),
+            Some(
+                "kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes > 0.9, \
+                 or > 0.75 when kubelet_volume_stats_capacity_bytes < 32 GiB"
+            )
+        );
+        let pad = "x".repeat(CONDITION_MAX);
+        let e = format!("errors_{pad} > 1 or latency_{pad} > 2 unless on(a) maintenance == 1");
+        assert_eq!(
+            condition(&e, &expr::plan(&e)).as_deref(),
+            Some(format!("errors_{pad} > 1, or latency_{pad} > 2 unless maintenance == 1").as_str())
+        );
+    }
+
+    #[test]
+    fn constants_in_bytes_when_whole_mebibytes() {
+        assert_eq!(constant_text(34_359_738_368.0), "32 GiB");
+        assert_eq!(constant_text(536_870_912.0), "512 MiB");
+        assert_eq!(constant_text(1_649_267_441_664.0), "1.5 TiB");
+        assert_eq!(constant_text(1e9), "1G");
+        assert_eq!(constant_text(0.75), "0.75");
+    }
+
+    /// A vmselect that answers instant queries for the PVC rule's guard
+    /// with one volume under 32 GiB.
+    fn fake_vmselect(small_pvc: &'static str) -> (String, std::thread::JoinHandle<()>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let handle = std::thread::spawn(move || {
+            while let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(300)) {
+                assert!(req.url().starts_with("/api/v1/query?"), "{}", req.url());
+                let body = json!({"status": "success", "data": {"resultType": "vector", "result": [
+                    {"metric": {"namespace": "mon", "persistentvolumeclaim": small_pvc, "instance": "10.0.0.1:10250"},
+                     "value": [0, "2147483648"]}
+                ]}});
+                let _ = req.respond(tiny_http::Response::from_string(body.to_string()));
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn a_guarded_branch_applies_only_where_its_guard_has_the_alerts_series() {
+        let e = pvc_rule();
+        let plan = expr::plan(&e);
+        for (pvc, want) in [("small", vec![true, true]), ("large", vec![true, false])] {
+            let (url, server) = fake_vmselect("small");
+            let src = Sources::new("http://127.0.0.1:9", &url, Duration::from_secs(2));
+            let alerts: Vec<payload::Alert> = serde_json::from_value(json!([{
+                "status": "firing",
+                "labels": {"alertname": "PersistentVolumeUsageNearFull", "namespace": "mon",
+                           "persistentvolumeclaim": pvc, "node": "m2", "instance": "10.0.0.2:10250"},
+                "startsAt": "2026-12-05T12:38:30Z"
+            }]))
+            .unwrap();
+            let section = &discord::sections(&alerts)[0];
+            let end = time::parse_rfc3339("2026-12-05T12:39:30Z").unwrap();
+            let applies =
+                applicable_branches(section, &plan, &src, end, Instant::now() + Duration::from_secs(5));
+            assert_eq!(applies, want, "{pvc}");
+            server.join().unwrap();
+        }
+        // A guard that cannot be queried counts as met.
+        let src = Sources::new("http://127.0.0.1:9", "http://127.0.0.1:9", Duration::from_secs(1));
+        let alerts: Vec<payload::Alert> = serde_json::from_value(json!([{
+            "status": "firing", "labels": {"alertname": "A"}, "startsAt": "2026-12-05T12:38:30Z"
+        }]))
+        .unwrap();
+        let applies = applicable_branches(
+            &discord::sections(&alerts)[0],
+            &plan,
+            &src,
+            time::now_ms(),
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(applies, [true, true]);
     }
 }

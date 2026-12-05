@@ -19,7 +19,11 @@ bullet and links to the vmalert pod by IP. alert-renderer posts this instead:
 - **Since**, or **Lasted** and **Ended**, as Discord timestamps, and the
   rule's **condition**: the expression on one line without comments and
   label lists (`by (…)`, `on (…)`) when it is at most 200 characters, else in
-  words, for example `nginx_ingress_controller_requests > 0.02`.
+  words, one `or` branch after another with its `and`/`unless` guard, for
+  example `nginx_ingress_controller_requests > 0.02` or
+  `kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes > 0.9, or > 0.75 when kubelet_volume_stats_capacity_bytes < 32 GiB`.
+  A ratio or difference of two metrics names both; whole mebibytes and up
+  are written as bytes (`32 GiB`).
 - **A chart** of the rule's expression from the alert's start minus
   `CHART_LOOKBACK` to now, at most 12 hours. A resolved alert's chart ends
   `CHART_LOOKBACK/2` after it resolved.
@@ -52,9 +56,31 @@ queried unchanged. The cases:
 | `x < y` (two vectors, any matching modifiers) | `x`, with `y` dashed in the colour of the `x` series it matches |
 | `a > 1 and on(i) b`, `a > 1 unless b`, `a > 1 default 0`, `a > 1 if b` | the `a > 1` side, as above |
 | `a < 3 or b < 3` (every branch a comparison) | `a` and `b`, with every branch's lines |
+| `x > 0.9 or (x > 0.75 and c < 32Gi)` (guarded branches) | `x` once, with the lines of the branches that apply to the alert (below) |
 | `max by (l) (x == 1)`, `min(…)` | `max by (l) (x)` with the line (min and max keep the values they select) |
 | `x > 1 < 5` | `x` with both lines |
 | anything else (`absent(…)`, `vector(1)`, arithmetic) | the expression as written, without a line |
+
+Each `or` branch keeps its operand, its thresholds and its guards (the
+right-hand sides of `and`, `unless`, `if`, `ifnot`, with their `on (…)` or
+`ignoring (…)`). Branches whose operands are the same text, whitespace and
+outer brackets aside, share one query.
+
+When an `or` has guarded branches, alert-renderer asks vmselect for each
+guard (an instant query) at the first alert's start and at the chart's end
+(the last end, or now). A branch applies when, at one of those instants,
+every `and`/`if` guard has a series matching one of the alerts and no
+`unless`/`ifnot` guard does; matching uses the operator's `on (…)` or
+`ignoring (…)`, else every label but the scrape labels. A guard that cannot
+be queried counts as met. Then:
+- a branch that does not apply draws no line. Its line is left out rather
+  than drawn faint: in an 800×400 image a faint line still reads as a
+  threshold, and the condition field lists every branch anyway;
+- of the bounds that branches put on the same operand in the same direction,
+  only the one crossed first is drawn: a 2 GiB volume under
+  `PersistentVolumeUsageNearFull` gets the 0.75 line, a 64 GiB one the 0.9
+  line;
+- if no branch applies (the guards moved since), every branch counts.
 
 `testdata/prod-exprs.json` holds every alerting rule expression in production
 (329 on 2026-11-24, hostnames and IPs replaced). The tests run the planner over
@@ -66,6 +92,19 @@ matches exactly, the scrape labels are ignored. If still none matches, the
 highest series are coloured. Up to `CHART_MAX_SERIES` other series are drawn
 faint, and the legend counts the rest. The firing interval is shaded. Times are
 in UTC.
+
+A series that ends before another begins, with labels that agree wherever
+both have one, is drawn as one line with it: a relabel that adds a label
+(kubelet's `node` on 2026-12-05) ends one series and starts another for the
+same volume. The joined line keeps the labels both share. Series that overlap
+in time stay separate lines.
+
+The legend names each coloured line by the label value that tells it from
+the most series (the PVC, not its namespace; identifying labels before
+scrape labels), with a second label only when one leaves two lines with the
+same name. Names longer than 34 characters lose their middle
+(`vmselect-cachedir…rics-k8s-stack-0`); a prefix shared by every name is cut
+only when what is left is distinct and at least 4 characters long.
 
 The PNG is drawn in-process with [tiny-skia](https://github.com/linebender/tiny-skia)
 and a subset of DejaVu Sans compiled into the binary

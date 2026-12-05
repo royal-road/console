@@ -1,0 +1,43 @@
+{
+  "receiver": "discord_webhook",
+  "status": "firing",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertgroup": "persistent-volume-alert.rules",
+        "alertname": "PersistentVolumeUsageNearFull",
+        "endpoint": "https-metrics",
+        "exported_prometheus": "openshift-monitoring/vm-victoria-metrics-k8s-stack",
+        "instance": "192.168.100.13:10250",
+        "job": "kubelet",
+        "metrics_path": "/metrics",
+        "namespace": "openshift-monitoring",
+        "node": "new-master2",
+        "persistentvolumeclaim": "vmselect-cachedir-vmselect-vm-victoria-metrics-k8s-stack-0",
+        "prometheus": "openshift-monitoring/k8s",
+        "provisioner": "rook-ceph.rbd.csi.ceph.com",
+        "service": "kubelet",
+        "severity": "warning",
+        "storageclass": "rook-ceph-block"
+      },
+      "annotations": {
+        "description": "PVC vmselect-cachedir-vmselect-vm-victoria-metrics-k8s-stack-0 utilization has crossed 90% (or 75% for volumes under 32 GiB). Free up some space or expand the PVC.",
+        "message": "PVC vmselect-cachedir-vmselect-vm-victoria-metrics-k8s-stack-0 is nearing full. Data deletion or PVC expansion is required.",
+        "severity_level": "warning",
+        "storage_type": "ceph"
+      },
+      "startsAt": "2026-12-05T12:38:30Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "http://vmalert-pod:8080/vmalert/alert?group_id=693718725291734935&alert_id=1",
+      "fingerprint": "3c0d5a1e9f7b2a44"
+    }
+  ],
+  "groupLabels": {"alertname": "PersistentVolumeUsageNearFull"},
+  "commonLabels": {"alertname": "PersistentVolumeUsageNearFull", "severity": "warning"},
+  "commonAnnotations": {},
+  "externalURL": "http://vmalertmanager:9093",
+  "version": "4",
+  "groupKey": "{}/{severity=~\"info|warning|critical\"}:{alertname=\"PersistentVolumeUsageNearFull\"}",
+  "truncatedAlerts": 0
+}
