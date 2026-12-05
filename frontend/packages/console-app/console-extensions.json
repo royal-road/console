@@ -1076,7 +1076,7 @@
       "perspective": "admin",
       "section": "home",
       "id": "search",
-      "insertAfter": "projects",
+      "insertAfter": ["projects", "namespaces-home"],
       "name": "%console-app~Search%",
       "href": "/search",
       "namespaced": true
@@ -1519,7 +1519,8 @@
         "version": "v1",
         "kind": "Node"
       }
-    }
+    },
+    "flags": { "required": ["OPENSHIFT"] }
   },
   {
     "type": "console.navigation/href",
@@ -1742,7 +1743,38 @@
         "kind": "Namespace"
       }
     },
-    "flags": { "required": ["CAN_LIST_NS"] }
+    "flags": { "required": ["CAN_LIST_NS", "OPENSHIFT"] }
+  },
+  {
+    "type": "console.navigation/resource-cluster",
+    "properties": {
+      "perspective": "admin",
+      "section": "home",
+      "id": "namespaces-home",
+      "insertAfter": "dashboards",
+      "insertBefore": "search",
+      "name": "%console-app~Namespaces%",
+      "model": {
+        "version": "v1",
+        "kind": "Namespace"
+      }
+    },
+    "flags": { "required": ["CAN_LIST_NS"], "disallowed": ["OPENSHIFT"] }
+  },
+  {
+    "type": "console.navigation/resource-cluster",
+    "properties": {
+      "perspective": "admin",
+      "section": "administration",
+      "id": "nodes-administration",
+      "insertAfter": "clustersettings",
+      "name": "%console-app~Nodes%",
+      "model": {
+        "version": "v1",
+        "kind": "Node"
+      }
+    },
+    "flags": { "required": ["CAN_LIST_NODE"], "disallowed": ["OPENSHIFT"] }
   },
   {
     "type": "console.navigation/resource-ns",
@@ -1750,7 +1782,7 @@
       "perspective": "admin",
       "section": "administration",
       "id": "resourcequotas",
-      "insertAfter": "namespaces",
+      "insertAfter": ["namespaces", "nodes-administration"],
       "name": "%console-app~ResourceQuotas%",
       "startsWith": ["clusterresourcequotas"],
       "model": {
