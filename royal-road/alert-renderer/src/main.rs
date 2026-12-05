@@ -115,17 +115,9 @@ fn condition(expr: &str, plan: &expr::ChartPlan) -> Option<String> {
     (!parts.is_empty()).then(|| format!("{lhs} {}", parts.join(" ")))
 }
 
-/// Fetches the rule and its data and draws the chart for one section.
-fn chart_for(
-    section: &Section,
-    src: &Sources,
-    cfg: &Config,
-    now: Millis,
-    deadline: Instant,
-) -> Result<(Vec<u8>, Option<String>), String> {
-    let expr = src.expression(section.alerts[0], deadline).map_err(|e| format!("rule unavailable ({e})"))?;
-    let plan = expr::plan(&expr);
-    let cond = condition(&expr, &plan);
+/// The chart's time range: from `lookback` before the first start to now, or
+/// to a while after the last end once every alert resolved.
+fn window(section: &Section, cfg: &Config, now: Millis) -> (Millis, Millis) {
     let starts = section.alerts.iter().filter_map(|a| a.starts_ms()).min().unwrap_or(now);
     let end = if section.alerts.iter().any(|a| a.firing()) {
         now
@@ -135,7 +127,19 @@ fn chart_for(
     };
     // Repeat notifications of a long-running alert keep a readable window.
     let start = (starts - cfg.lookback).max(end - MAX_WINDOW);
-    let end = end.max(start + 60_000);
+    (start, end.max(start + 60_000))
+}
+
+/// Fetches the data of the rule's expression and draws the chart for one section.
+fn chart_for(
+    section: &Section,
+    plan: &expr::ChartPlan,
+    src: &Sources,
+    cfg: &Config,
+    now: Millis,
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    let (start, end) = window(section, cfg, now);
     let mut primary = Vec::new();
     for q in plan.queries.iter().take(3) {
         primary.extend(src.range(q, start, end, deadline).map_err(|e| format!("query failed ({e})"))?);
@@ -166,8 +170,7 @@ fn chart_for(
         alerts: section.alerts.iter().map(|a| &a.labels).collect(),
         max_series: cfg.max_series,
     };
-    let png = chart::render(&spec).map_err(|e| format!("rendering failed ({e})"))?;
-    Ok((png, cond))
+    chart::render(&spec).map_err(|e| format!("rendering failed ({e})"))
 }
 
 /// The Discord message and its attachments for a notification. Charts not
@@ -184,18 +187,32 @@ fn render(
     let results: Vec<Result<_, String>> = std::thread::scope(|scope| {
         let handles: Vec<_> = sections[..charted]
             .iter()
-            .map(|s| scope.spawn(move || chart_for(s, src, cfg, now, deadline)))
+            .map(|s| {
+                scope.spawn(move || {
+                    let expr = src
+                        .expression(s.alerts[0], deadline)
+                        .map_err(|e| format!("rule unavailable ({e})"))?;
+                    let plan = expr::plan(&expr);
+                    let chart = chart_for(s, &plan, src, cfg, now, deadline);
+                    Ok((expr, plan, chart))
+                })
+            })
             .collect();
         // A panic in fetching or drawing must not cost the notification: the text still goes out.
         handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("rendering panicked".into()))).collect()
     });
     let mut files = Vec::new();
     for (section, result) in sections.iter_mut().zip(results) {
-        match result {
-            Ok((png, cond)) => {
+        // The rule's query and condition are worth showing even when its chart failed.
+        let chart = result.and_then(|(expr, plan, chart)| {
+            section.metrics = labels::metrics_link(&cfg.console, &expr, window(section, cfg, now));
+            section.condition = condition(&expr, &plan);
+            chart
+        });
+        match chart {
+            Ok(png) => {
                 let name = format!("chart-{}.png", files.len());
                 section.chart = Some(name.clone());
-                section.condition = cond;
                 files.push((name, png));
             }
             Err(e) => {

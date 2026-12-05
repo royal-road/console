@@ -76,7 +76,15 @@ says why.
 
 ## Links
 
-**Investigate** opens the console:
+The embed's title and **Open the query in Metrics** open Observe › Metrics
+with the rule's expression over the chart's time range:
+`/monitoring/query-browser?query0=<expression>&from=<ms>&to=<ms>` (the window
+parameters come from monitoring-plugin patch 0003). Every rule with a known
+expression gets this link, including rules with several alerts. When the rule
+can't be fetched, or the link would be longer than 2000 characters, the title
+falls back to the Investigate link below.
+
+**Investigate** opens the console for a single alert:
 - **With `namespace` and a workload label** (`deployment`, `statefulset`,
   `daemonset`, their OTel `k8s_*_name` forms, or `pod`): the workload's
   Observe tab, `/k8s/ns/<ns>/<plural>/<name>/observe?focus=alert:<alertname>&from=<start − 30 min>&to=now`.
@@ -85,7 +93,7 @@ says why.
 - **With `namespace` only** (an Ingress, a CronJob, a PVC): the namespace's
   Observe tab, `/k8s/cluster/namespaces/<ns>/observe?focus=alert:<alertname>&from=…&to=…`.
 - **Otherwise** (nodes, cluster services): Observe › Overview,
-  `/observe/overview?from=…&to=…`.
+  `/observe/overview?from=…&to=…`, only when there is no Metrics link.
 
 kube-state-metrics adds its own `pod`, `container` and `service` to series
 that name no pod (`kube_deployment_*`, `kube_cronjob_*`). When `job` and

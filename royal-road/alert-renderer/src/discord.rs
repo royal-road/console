@@ -30,6 +30,8 @@ pub struct Section<'a> {
     pub chart: Option<String>,
     /// Why there is no chart, for the footer.
     pub chart_note: Option<String>,
+    /// Observe › Metrics with the rule's expression, when the rule was found.
+    pub metrics: Option<String>,
 }
 
 impl Section<'_> {
@@ -52,7 +54,13 @@ pub fn sections(alerts: &[Alert]) -> Vec<Section<'_>> {
     for a in alerts {
         match out.iter_mut().find(|s| s.alertname() == a.alertname()) {
             Some(s) => s.alerts.push(a),
-            None => out.push(Section { alerts: vec![a], condition: None, chart: None, chart_note: None }),
+            None => out.push(Section {
+                alerts: vec![a],
+                condition: None,
+                chart: None,
+                chart_note: None,
+                metrics: None,
+            }),
         }
     }
     out.sort_by(|a, b| {
@@ -123,12 +131,29 @@ fn link_text(a: &Alert) -> String {
     }
 }
 
-fn links(a: &Alert, console: &str) -> String {
-    let mut out = format!("[{}]({})", link_text(a), labels::console_link(console, a));
-    if let Some(r) = labels::runbook(a) {
-        out.push_str(&format!(" · [Runbook]({r})"));
+/// Metrics with the rule's query first. For one alert, its Observe tab too
+/// (Observe › Overview only when there is no query to open) and its runbook.
+fn links(s: &Section, console: &str) -> String {
+    let mut out = Vec::new();
+    if let Some(m) = &s.metrics {
+        out.push(format!("[Open the query in Metrics]({m})"));
     }
-    out
+    if let [a] = s.alerts.as_slice() {
+        let scoped =
+            labels::workload(&a.labels).is_some() || a.labels.get("namespace").is_some_and(|n| !n.is_empty());
+        if scoped || s.metrics.is_none() {
+            out.push(format!("[{}]({})", link_text(a), labels::console_link(console, a)));
+        }
+        if let Some(r) = labels::runbook(a) {
+            out.push(format!("[Runbook]({r})"));
+        }
+    }
+    out.join(" · ")
+}
+
+/// Where the title leads: the rule's query in Metrics, else the alert in Observe.
+fn title_link(s: &Section, console: &str) -> String {
+    s.metrics.clone().unwrap_or_else(|| labels::console_link(console, s.alerts[0]))
 }
 
 fn description(s: &Section, console: &str, budget: usize) -> String {
@@ -194,7 +219,7 @@ fn description(s: &Section, console: &str, budget: usize) -> String {
             text.push_str(&format!("…and {} more\n", s.alerts.len() - MAX_LISTED));
         }
     }
-    let link_line = if s.alerts.len() == 1 { links(a0, console) } else { String::new() };
+    let link_line = links(s, console);
     let room = budget.saturating_sub(link_line.chars().count() + 2);
     let mut text = truncate(text.trim_end(), room);
     if !link_line.is_empty() {
@@ -258,7 +283,7 @@ fn embed(s: &Section, console: &str, description_budget: usize) -> Value {
     };
     let mut e = json!({
         "title": title(s),
-        "url": labels::console_link(console, a0),
+        "url": title_link(s, console),
         "color": colour(s),
         "author": {"name": truncate(&author, 256)},
         "description": description(s, console, description_budget),
@@ -454,6 +479,41 @@ mod tests {
                "annotations":{{"summary":"Pod sentry/{pod} is crash looping"}},
                "startsAt":"2026-11-24T10:00:00Z","endsAt":"2026-11-24T10:20:00Z"}}"#
         )
+    }
+
+    #[test]
+    fn metrics_link_leads_title_and_replaces_overview() {
+        let a = alerts(include_str!("../testdata/payloads/gpustack-firing.json"));
+        let mut s = sections(&a);
+        let m = "https://console.example.com/monitoring/query-browser?query0=up&from=1&to=2";
+        s[0].metrics = Some(m.into());
+        let e = &message(&s, CONSOLE, 0)["embeds"][0];
+        assert_eq!(e["url"], m, "the title opens the rule's query");
+        let d = e["description"].as_str().unwrap();
+        assert!(d.ends_with(&format!("[Open the query in Metrics]({m})")), "{d}");
+        assert!(!d.contains("Overview"), "no generic Overview link next to the query: {d}");
+    }
+
+    #[test]
+    fn metrics_link_keeps_observe_tab_and_lists() {
+        let a = alerts(&format!(r#"{{"alerts":[{}]}}"#, crashloop("c-1", "firing")));
+        let mut s = sections(&a);
+        s[0].metrics = Some("https://m".into());
+        let d = message(&s, CONSOLE, 0)["embeds"][0]["description"].as_str().unwrap().to_string();
+        assert!(d.contains("[Open the query in Metrics](https://m) · [Investigate c-1 in Observe]("), "{d}");
+
+        let a = alerts(&format!(
+            r#"{{"alerts":[{},{}]}}"#,
+            crashloop("c-1", "firing"),
+            crashloop("c-2", "firing")
+        ));
+        let mut s = sections(&a);
+        s[0].metrics = Some("https://m".into());
+        let d = message(&s, CONSOLE, 0)["embeds"][0]["description"].as_str().unwrap().to_string();
+        assert!(
+            d.ends_with("\n\n[Open the query in Metrics](https://m)"),
+            "a rule with several alerts gets the query too: {d}"
+        );
     }
 
     #[test]

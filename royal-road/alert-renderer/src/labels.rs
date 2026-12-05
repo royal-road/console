@@ -173,6 +173,20 @@ pub fn console_link(console: &str, alert: &Alert) -> String {
     url.trim_end_matches('?').to_string()
 }
 
+/// Longest Metrics link put in a message; past it the alert links to Observe.
+const MAX_METRICS_LINK: usize = 2000;
+
+/// Observe › Metrics with the rule's expression over `from..to` (epoch ms),
+/// the chart's window. `None` when the link would be too long for Discord.
+pub fn metrics_link(console: &str, expr: &str, (from, to): (Millis, Millis)) -> Option<String> {
+    let url = format!(
+        "{}/monitoring/query-browser?query0={}&from={from}&to={to}",
+        console.trim_end_matches('/'),
+        enc(expr.trim())
+    );
+    (url.len() <= MAX_METRICS_LINK).then_some(url)
+}
+
 /// Percent-encodes everything but RFC 3986 unreserved characters.
 pub fn enc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -205,6 +219,17 @@ mod tests {
 
     fn alert(json: &str) -> Alert {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn metrics_link_encodes_the_expression_and_caps_length() {
+        assert_eq!(
+            metrics_link("https://c/", " rate(x{a=\"b\"}[5m]) > 0.5 ", (1000, 2000)).as_deref(),
+            Some(
+                "https://c/monitoring/query-browser?query0=rate%28x%7Ba%3D%22b%22%7D%5B5m%5D%29%20%3E%200.5&from=1000&to=2000"
+            )
+        );
+        assert_eq!(metrics_link("https://c", &"x".repeat(MAX_METRICS_LINK), (1, 2)), None);
     }
 
     #[test]
