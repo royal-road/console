@@ -7,6 +7,7 @@ import {
   AccordionContent,
 } from '@patternfly/react-core';
 import { RhUiInProgressIcon, RhUiQuestionMarkCircleFillIcon } from '@patternfly/react-icons';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { useResolvedExtensions, isDashboardsInventoryItemGroup } from '@console/dynamic-plugin-sdk';
@@ -33,6 +34,35 @@ const defaultStatusGroupIcons = {
   [InventoryStatusGroup.UNKNOWN]: (
     <RhUiQuestionMarkCircleFillIcon className="co-inventory-card__status-icon--question" />
   ),
+};
+
+// Royal Road: a bare count next to an icon ("5") does not say what it counts. Name the status:
+// the only status a group maps to ("2 Not Ready", "1 Lost"), or the group ("5 failing").
+const getStatusGroupLabel = (
+  t: TFunction,
+  groupID: InventoryStatusGroup | string,
+  statusIDs: string[] = [],
+): string | undefined => {
+  if (statusIDs.length === 1) {
+    return statusIDs[0];
+  }
+  switch (groupID) {
+    case InventoryStatusGroup.ERROR:
+      return t('console-shared~failing');
+    case InventoryStatusGroup.WARN:
+      return t('console-shared~warning');
+    case InventoryStatusGroup.PROGRESS:
+      return t('console-shared~in progress');
+    case InventoryStatusGroup.UNKNOWN:
+      return t('console-shared~unknown');
+    default:
+      return undefined;
+  }
+};
+
+const statusGroupSeverity: { [key: string]: 'danger' | 'warning' } = {
+  [InventoryStatusGroup.ERROR]: 'danger',
+  [InventoryStatusGroup.WARN]: 'warning',
 };
 
 const getStatusGroupIcons = (
@@ -133,6 +163,7 @@ export const InventoryItem = memo<InventoryItemProps>(
 );
 
 const Status: FC<StatusProps> = ({ groupID, count }) => {
+  const { t } = useTranslation('console-shared');
   const [groupExtensions] = useResolvedExtensions<DashboardsInventoryItemGroup>(
     isDashboardsInventoryItemGroup,
   );
@@ -148,7 +179,14 @@ const Status: FC<StatusProps> = ({ groupID, count }) => {
 
   const groupIcon = statusGroupIcons[groupID] || statusGroupIcons[InventoryStatusGroup.UNKNOWN];
 
-  return <InventoryItemStatus count={count} icon={groupIcon} />;
+  return (
+    <InventoryItemStatus
+      count={count}
+      icon={groupIcon}
+      label={getStatusGroupLabel(t, groupID)}
+      severity={statusGroupSeverity[groupID]}
+    />
+  );
 };
 
 const StatusLink: FC<StatusLinkProps> = ({
@@ -160,6 +198,7 @@ const StatusLink: FC<StatusLinkProps> = ({
   filterType,
   basePath,
 }) => {
+  const { t } = useTranslation('console-shared');
   const [groupExtensions] = useResolvedExtensions<DashboardsInventoryItemGroup>(
     isDashboardsInventoryItemGroup,
   );
@@ -182,7 +221,15 @@ const StatusLink: FC<StatusLinkProps> = ({
       : '';
   const to = queryParams ? `${path}?${queryParams}` : path;
 
-  return <InventoryItemStatus count={count} icon={groupIcon} linkTo={to} />;
+  return (
+    <InventoryItemStatus
+      count={count}
+      icon={groupIcon}
+      linkTo={to}
+      label={getStatusGroupLabel(t, groupID, statusIDs)}
+      severity={statusGroupSeverity[groupID]}
+    />
+  );
 };
 
 const ResourceTitleComponent: FC<ResourceTitleComponentComponent> = ({

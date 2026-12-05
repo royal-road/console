@@ -36,6 +36,14 @@
     .co-inventory-card__status-count {
       margin-right: var(--pf-t--global--spacer--sm);
     }
+
+    .co-inventory-card__status-count--danger {
+      color: var(--pf-t--global--text--color--status--danger--default);
+    }
+
+    .co-inventory-card__status-count--warning {
+      color: var(--pf-t--global--text--color--status--warning--default);
+    }
   }
 }
 

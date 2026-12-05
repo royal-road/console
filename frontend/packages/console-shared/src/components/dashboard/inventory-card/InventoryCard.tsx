@@ -31,10 +31,25 @@ export const InventoryItemBody: FC<InventoryItemBodyProps> = ({ error, children 
   );
 };
 
-export const InventoryItemStatus: FC<InventoryItemStatusProps> = ({ count, icon, linkTo }) => {
+export const InventoryItemStatus: FC<
+  InventoryItemStatusProps & {
+    /** Royal Road: names what the count counts, e.g. "failing". */
+    label?: string;
+    severity?: 'danger' | 'warning';
+  }
+> = ({ count, icon, linkTo, label, severity }) => {
   const body = (
     <>
-      <span className="co-inventory-card__status-count">{count}</span> <Icon size="xl">{icon}</Icon>
+      <span
+        className={
+          severity
+            ? `co-inventory-card__status-count co-inventory-card__status-count--${severity}`
+            : 'co-inventory-card__status-count'
+        }
+      >
+        {label ? `${count} ${label}` : count}
+      </span>{' '}
+      <Icon size="xl">{icon}</Icon>
     </>
   );
   return (
