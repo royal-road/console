@@ -13,10 +13,10 @@ keeps in sessionStorage (rr-observe.range), and without a query, filter on the
 namespace selected in the console.
 ---
  web/src/__tests__/observe-window.spec.ts | 31 +++++++++++++
- web/src/hooks/useURLState.ts             | 16 +++++--
+ web/src/hooks/useURLState.ts             | 21 +++++++--
  web/src/observe-window.ts                | 57 ++++++++++++++++++++++++
  web/src/pages/logs-page.tsx              | 10 ++++-
- 4 files changed, 110 insertions(+), 4 deletions(-)
+ 4 files changed, 114 insertions(+), 5 deletions(-)
  create mode 100644 web/src/__tests__/observe-window.spec.ts
  create mode 100644 web/src/observe-window.ts
 
@@ -58,7 +58,7 @@ index 0000000..29eb6a9
 +  });
 +});
 diff --git a/web/src/hooks/useURLState.ts b/web/src/hooks/useURLState.ts
-index 59d3ee2..8ede8ab 100644
+index 59d3ee2..b6aa2e1 100644
 --- a/web/src/hooks/useURLState.ts
 +++ b/web/src/hooks/useURLState.ts
 @@ -6,13 +6,14 @@ import { getBrowserTimezone } from '../date-utils';
@@ -93,22 +93,42 @@ index 59d3ee2..8ede8ab 100644
  const getDirectionValue = (value?: string | null): Direction =>
    value !== null ? (value === 'forward' ? 'forward' : 'backward') : 'backward';
  
-@@ -116,13 +126,13 @@ export const useURLState = ({
+@@ -116,13 +126,16 @@ export const useURLState = ({
    const [areStatsShown, setAreStatsShown] = useState<boolean>(intitalStatsShown);
    const [direction, setDirection] = useState<Direction>(getDirectionValue(initialDirection));
    const [timezone, setTimezone] = useState<string>(initialTimezone);
--  const [timeRange, setTimeRange] = useState<TimeRange | undefined>(
-+  const [timeRange, setTimeRange] = useState<TimeRange | undefined>(() =>
++  // Read once per mount: the URL sync below falls back to it whenever the URL has no window,
++  // so it must keep its identity to avoid refetching on every other URL change.
++  const [observeRange] = useState(observeTimeRange);
+   const [timeRange, setTimeRange] = useState<TimeRange | undefined>(
      initialTimeRangeStart && initialTimeRangeEnd
        ? {
            start: initialTimeRangeStart,
            end: initialTimeRangeEnd,
          }
 -      : undefined,
-+      : observeTimeRange(),
++      : observeRange,
    );
  
    const setQueryInURL = (newQuery: string, replace?: boolean) => {
+@@ -257,7 +270,7 @@ export const useURLState = ({
+     );
+     setTimeRange((prevTimeRange) => {
+       if (!timeRangeStartValue || !timeRangeEndValue) {
+-        return undefined;
++        return observeRange;
+       }
+ 
+       if (
+@@ -272,7 +285,7 @@ export const useURLState = ({
+         end: timeRangeEndValue,
+       };
+     });
+-  }, [queryParams, attributes, config?.schema, initialQuery]);
++  }, [queryParams, attributes, config?.schema, initialQuery, observeRange]);
+ 
+   return {
+     initialQuery,
 diff --git a/web/src/observe-window.ts b/web/src/observe-window.ts
 new file mode 100644
 index 0000000..1f4c9f0
