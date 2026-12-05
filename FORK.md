@@ -42,8 +42,9 @@ What "upstream Kubernetes" means for this fork:
   - TLS and branding: `BRIDGE_SERVICE_CA_FILE`, `BRIDGE_BASE_ADDRESS`, `BRIDGE_BRANDING=okd`
   - flags: `--cookie-authentication-key-file`, `--cookie-encryption-key-file`
 - **Monitoring:** VictoriaMetrics, not OpenShift monitoring. In `in-cluster` mode the bridge proxies to hard-coded Thanos and Alertmanager hosts (`cmd/bridge/main.go`: `thanos-querier.openshift-monitoring.svc:9091/9092/9093` and `alertmanager-main.openshift-monitoring.svc:9092/9094`). The cluster provides Services with those names and ports. They front VictoriaMetrics and vmalertmanager through oauth2-proxy, kube-rbac-proxy and prom-label-proxy, which handles namespace tenancy. WP4 makes these hosts configurable; **the defaults must stay exactly as they are**, so the current Services keep working with no configuration.
-- **OpenShift CRDs present:** only `helmchartrepositories.helm.openshift.io`.
-- **OpenShift CRDs absent:** `console.openshift.io` (`ConsolePlugin`, `ConsoleLink` and others), `projecthelmchartrepositories.helm.openshift.io`, `route.openshift.io`, `config.openshift.io` (`ClusterVersion`, `ClusterOperator`), ODF and OCS. `project.openshift.io` and `user.openshift.io` are absent too; they are aggregated OpenShift APIs, not CRDs. The Gateway API CRDs (`gateway.networking.k8s.io`) are not installed either.
+- **OpenShift CRDs present:** `helmchartrepositories.helm.openshift.io`, and since the cutover the ones this fork ships in `royal-road/deploy/crds/` under the [OpenShift CRD policy](#openshift-crd-policy): `projecthelmchartrepositories.helm.openshift.io`, `consolelinks` and `consoleplugins` (`console.openshift.io`), and `olsconfigs.ols.openshift.io`. `consolenotifications`, `consoleyamlsamples` and the `agentic.openshift.io` kinds (Lightspeed's agentic operator) are installed too. Operators other than OpenShift's brought `ingresscontrollers.operator.openshift.io` and `configs.imageregistry.operator.openshift.io`; nothing in the fork reads them.
+- **OpenShift CRDs absent:** the other `console.openshift.io` kinds, `route.openshift.io`, `config.openshift.io` (`ClusterVersion`, `ClusterOperator`), ODF and OCS. `project.openshift.io` and `user.openshift.io` are absent too; they are aggregated OpenShift APIs, not CRDs, so the console's `OPENSHIFT` flag is off.
+- **Gateway API and cert-manager:** `gateway.networking.k8s.io` and `cert-manager.io` CRDs are installed; gateway-certs-plugin shows them (see [Plugins](#plugins)).
 - **Storage:** Rook-Ceph (`cephclusters.ceph.rook.io`, Ceph 20.x) with the Ceph mgr dashboard enabled and exposed. NooBaa CRDs are present.
 - **Helm:** used heavily. About 250 release Secrets across 35 namespaces, but only about 56 releases. About 72% of the Secrets are `superseded` revisions.
 
@@ -66,7 +67,7 @@ Any CRD not in this table: apply the same test, and record the verdict here.
 ## Known problems with the stock console (4.22 in production, unchanged in 5.0) on this cluster
 
 1. **The Networking menu is missing.** Upstream commit `fb71eefe0a` (2024-03-15) moved Services, Routes, Ingresses and NetworkPolicies into [openshift/networking-console-plugin](https://github.com/openshift/networking-console-plugin). Core still declares the empty `networking` nav section, and empty sections are hidden.
-2. **Storage management pages are gone.** The old `ceph-storage-plugin` was removed from core in 2023. Its replacement, `odf-console`, targets ODF's `StorageSystem`/`StorageCluster` CRDs, which this cluster does not have. Decision: **do not port or fork it.** Use the Ceph dashboard for Ceph management and link to it from the console (WP7). Core already covers StorageClasses, PVCs and VolumeSnapshots, and the generic CRD pages cover `CephBlockPool`, `CephFilesystem` and `CephObjectStore`.
+2. **Storage management pages are gone.** The old `ceph-storage-plugin` was removed from core in 2023. Its replacement, `odf-console`, targets ODF's `StorageSystem`/`StorageCluster` CRDs, which this cluster does not have. Decision: **do not port or fork it.** Use the Ceph dashboard for Ceph management and link to it from the console (WP7). Core already covers StorageClasses, PVCs and VolumeSnapshots, and the generic CRD pages cover `CephBlockPool`, `CephFilesystem` and `CephObjectStore`. Since then rook-ceph-plugin (royal-road/console-plugins) adds Storage › Ceph, an overview of the Rook cluster that links to the Ceph dashboard for management (see [Plugins](#plugins)).
 3. **Helm release listing is slow across all namespaces.** `pkg/helm/actions/list_releases.go` runs Helm v4's `action.List` (`helm.sh/helm/v4`) with `StateMask = action.ListAll`. With no namespace set, Helm's Secrets driver lists every `owner=helm` Secret cluster-wide and fully decodes each one (base64, gzip, JSON including manifests and chart files). Only then does it throw away everything except the latest revision. `limitInfo=true` trims the response only after all that work.
 4. **Helm UI errors** are likely caused by the missing `ProjectHelmChartRepository` CRD. The backend tolerates it (`pkg/helm/chartproxy/repos.go`, `helmRepoGetter.List`, logs the error and continues), but frontend watchers may not. This is unverified; see WP5.
 5. **The Observe menu has no pages in core.** No `console-extensions.json` in core adds items to the `observe` section. Alerting, metrics, dashboards and targets live in [openshift/monitoring-plugin](https://github.com/openshift/monitoring-plugin) (WP4).
@@ -222,7 +223,7 @@ In `in-cluster` mode the bridge sets up its monitoring proxies in `cmd/bridge/ma
 
 ### Backlog (not part of the initial fork)
 
-- Gateway API pages (Gateways, HTTPRoutes with `status.parents` conditions, links from Services to the routes that target them) in `royal-road-console-plugin` (create it as described in WP7 if it doesn't exist yet), once the cluster adopts Gateway API.
+- ~~Gateway API pages~~: done in gateway-certs-plugin (royal-road/console-plugins), which adds Networking › Gateway API and Certificates. No `royal-road-console-plugin` was created; Royal Road UI lives in console-plugins instead.
 - Offer generic fixes (WP2, WP4 part A, WP5) upstream as PRs to `openshift/console`. Each one accepted is one less patch to carry.
 
 ## Rebasing onto a new upstream release
@@ -248,3 +249,24 @@ In `in-cluster` mode the bridge sets up its monitoring proxies in `cmd/bridge/ma
 | WP8 | Done: cutover steps in `royal-road/deploy/README.md` |
 
 Update this table as work packages land.
+
+## Plugins
+
+After the work packages, every UI addition went into a dynamic plugin rather than core. The console loads them with `BRIDGE_PLUGINS`; `royal-road/deploy/README.md` ("Plugins") lists the full set in load order, with ports, proxy entries and the `BRIDGE_PLUGINS` example.
+
+| Plugin | Adds | Source |
+|---|---|---|
+| networking-console-plugin | Networking › Services, Ingresses, NetworkPolicies | upstream + patches, `royal-road/plugins/` |
+| monitoring-plugin | Observe › Metrics, Targets; alert, rule and silence pages | upstream + patches, `royal-road/plugins/` |
+| logging-view-plugin | Observe › Logs on VictoriaLogs | upstream + patches, `royal-road/plugins/` |
+| distributed-tracing-console-plugin | Observe › Traces through trace-federator | upstream + patches, `royal-road/plugins/` |
+| pipelines-console-plugin | Pipelines | upstream + patches, `royal-road/plugins/` |
+| lightspeed-console-plugin | Lightspeed chat | upstream + patches, `royal-road/plugins/` |
+| monitoring-console-plugin | Observe › Dashboards (Perses) | COO's published image, unchanged |
+| observe, sentry, sentry-reporter, rules | Observe › Overview, Explorer, Alerts and workload tabs; Errors; console error reporting; PrometheusRule editor | royal-road/console-plugins |
+| gateway-certs, rook-ceph, velero, node-hardware | Gateway API and Certificates; Storage › Ceph; Storage › Backups; Node Hardware tab | royal-road/console-plugins |
+| security, harbor, data | Security section; Registry › Container images; Data | royal-road/console-plugins |
+| deployments, test-results, theme | Releases; Test results tab; dark theme colours | royal-road/console-plugins |
+| lightspeed-agentic-console-plugin | Agentic Runs | not built from this repository |
+
+Core patches for Kubernetes (no OpenShift `Project` API, so `OPENSHIFT` is off): Home › Namespaces replaces Projects, Nodes sit under Administration instead of a one-item Compute section, the Namespaces list hides the OpenShift-only Display name and Requester columns, and alert links open observe-plugin's `/observe/alerts`.

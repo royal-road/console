@@ -48,7 +48,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: monitoring-console-plugin
-          image: quay.io/openshift-observability-ui/monitoring-console-plugin:v1.0.0@sha256:db3ccc6ba98ae415e6c6721b161a673bd22501ab2f5a05c62149af3b621f49d0
+          image: quay.io/openshift-observability-ui/monitoring-console-plugin:v1.1.0@sha256:a3870794b9fd604bd11ff98b63f3448a4a470801b40525234736147da18ad723
           args:
             - -config-path=/opt/app-root/config
             - -static-path=/opt/app-root/web/dist

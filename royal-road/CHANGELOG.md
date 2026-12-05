@@ -2,6 +2,20 @@
 
 Newest first. One entry per work package from `FORK.md`.
 
+## Console polish (2026-12-05)
+
+- Core patch: alert links open observe-plugin's Alerts page. The Overview Status card's **View alerts** and **View all N alerts**, the project dashboard's alert list, an alert's **View details**, and the notification drawer open `/observe/alerts` (`ns=<namespace>&focus=alert:<name>` for one alert) instead of the hidden `/monitoring/alerts` pages (`monitoring/utils.ts`: `OBSERVE_ALERTS_URL`, `observeAlertURL`).
+- Core patch: the inventory card names what a status count counts: "5 failing" in the danger colour next to the error icon, or the status itself when a group has only one ("2 Not Ready").
+- Core patch: Recent events shows the object's name before the message, and folds events with the same type, reason, object kind and namespace into the newest one, with "+N more" and the other objects listed when expanded (`groupSimilarEvents`).
+- Core patch: without the OpenShift Project API, the Namespaces list starts without the Display name and Requester columns (still under Manage columns) and without the Requester filter, and shows memory in the unit that fits (GiB rather than `2,139.9 MiB`).
+- Core patch: without the OpenShift Project API, Namespaces sits under Home (where Projects would be) and Nodes under Administration instead of a Compute section with only Nodes in it.
+- Core patch: the Operators popover counts an operator's installations, not OLM's copies of an all-namespaces CSV ("Quay: Upgrade available", not "Quay: 101 projects upgrade available").
+- Core patch: each missing i18n key is reported once per page load. COO's monitoring-console-plugin image has no `Dashboards (Perses)` in its catalog, and the nav reported it on every render.
+- networking-console-plugin patch 0003: "11 annotations", each Ingress host once in the Hosts column, and the rules table grouped by host with unique row keys.
+- logging-view-plugin patch 0006 and distributed-tracing-console-plugin patch 0003: Observe › Logs and Traces opened from the menu start on the window last picked on the Observe pages (`rr-observe.range` in sessionStorage) and on the console's selected namespace.
+- alert-renderer: a **Silence** link while any of the rule's alerts fire (`/monitoring/silences/~new?alertname=&namespace=`), and for a rule with several alerts **Open in Observe › Alerts** over their window.
+- Docs: FORK.md and `royal-road/deploy/README.md` list every plugin, the installed OpenShift and Gateway API CRDs, and the full `BRIDGE_PLUGINS` example; `monitoring-console-plugin.yaml` pins v1.1.0, the version production runs.
+
 ## Nodes list plugin tabs
 
 - Core patch: the Nodes list page (`/k8s/cluster/nodes`) shows `console.tab` extensions with `contextId: 'nodes-list'` as tabs after a built-in Nodes tab, sorted by name. The tab is the `tab` query parameter (`?tab=<href>`), not a path segment, because `/k8s/cluster/nodes/<name>` is the Node details route; no parameter or an unknown one shows Nodes. A tab link clears the other query parameters, such as the node list's filters. A plugin tab renders in place of the node list, under the same "Nodes" header and inside an error boundary, so the list's watches and 30-second metric polling do not run; its component gets no props and owns any extra query parameters next to `tab`. Without such extensions the page renders as before, with no tab bar.

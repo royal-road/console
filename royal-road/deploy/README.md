@@ -43,6 +43,39 @@ proxy defaults are unchanged, so the existing env carries over as is.
 and remove `BRIDGE_PLUGINS` (or restore the backup). The plugins, CRDs and
 recording rules are inert for the stock console and can stay.
 
+## Plugins
+
+The console loads every plugin through `BRIDGE_PLUGINS` (`name=url`, comma-separated, trailing `/`), in this order. The URL is the plugin Service inside the cluster, plain HTTP. Plugins in this repository are built from upstream at a pinned commit plus patches under `royal-road/plugins/`; the `rr-` plugins live in [royal-road/console-plugins](https://github.com/royal-road/console-plugins) (`plugins/<dir>/`, manifests in `plugins/<dir>/deploy/`). Each plugin also needs `plugin__<name>` in `BRIDGE_I18N_NAMESPACES`, and a ConsolePlugin in [`consoleplugins.yaml`](consoleplugins.yaml) or its own `deploy/consoleplugin.yaml` so Dynamic Plugins lists it.
+
+| Plugin | Adds | Built from | Namespace, port | `BRIDGE_PLUGIN_PROXY` |
+|---|---|---|---|---|
+| networking-console-plugin | Networking › Services, Ingresses, NetworkPolicies | `royal-road/plugins/networking-console-plugin/` | console, 8080 | |
+| monitoring-plugin | Observe › Metrics, Targets; alert, rule and silence pages | `royal-road/plugins/monitoring-plugin/` | console, 9443 | |
+| gateway-certs-plugin | Networking › Gateway API, Certificates | console-plugins `gateway-certs/` | console, 8080 | |
+| rook-ceph-plugin | Storage › Ceph | console-plugins `rook-ceph/` | console, 8080 | |
+| pipelines-console-plugin | Pipelines | `royal-road/plugins/pipelines-console-plugin/` | console, 8080 | |
+| lightspeed-console-plugin | Lightspeed chat | `royal-road/plugins/lightspeed-console-plugin/` ([Lightspeed](#lightspeed)) | `openshift-lightspeed`, 8080 | `ols` |
+| velero-plugin | Storage › Backups | console-plugins `velero/` | console, 8080 | |
+| logging-view-plugin | Observe › Logs, Pod Aggregated Logs | `royal-road/plugins/logging-view-plugin/` ([Logging plugin](#logging-plugin)) | console, 9002 | `backend` |
+| theme-plugin | Colours of the dark Traditional style | console-plugins `theme/` | console, 8080 | |
+| monitoring-console-plugin | Observe › Dashboards (Perses) | COO's image, not built here ([Perses dashboards](#perses-dashboards)) | console, 9443 | `perses` |
+| sentry-reporter-plugin | Console errors to Sentry | console-plugins `sentry-reporter/` | console, 8080 | `relay` (no authorize) |
+| sentry-plugin | Errors tab, Sentry issue page | console-plugins `sentry/` | console, 8080 | `backend` |
+| node-hardware-plugin | Node Hardware tab | console-plugins `node-hardware/` | console, 8080 | |
+| security-plugin | Security section (vulnerabilities, trust stores) | console-plugins `security/` | console, 8080 | `backend` |
+| lightspeed-agentic-console-plugin | Agentic Runs | not built from this repository | `openshift-lightspeed`, 8080 | |
+| distributed-tracing-console-plugin | Observe › Traces | `royal-road/plugins/distributed-tracing-console-plugin/` ([Traces](#traces)) | `tracing`, 8080 | `backend` (trace-federator) |
+| harbor-plugin | Registry › Container images | console-plugins `harbor/` | console, 8080 | `backend` |
+| observe-plugin | Observe › Overview, Explorer, Alerts; Observe tabs | console-plugins `observe/` ([Observe plugin](#observe-plugin)) | console, 8080 | |
+| rules-plugin | PrometheusRule editor | console-plugins `rules/` | console, 8080 | |
+| data-plugin | Data section and tabs | console-plugins `data/` | own namespace, 8080 | `backend` |
+| test-results-plugin | Test results tab on pipeline runs | console-plugins `test-results/` | console, 8080 | |
+| deployments-plugin | Pipelines › Releases, Deployment Releases tab | console-plugins `deployments/` | console, 8080 | |
+
+A `BRIDGE_PLUGIN_PROXY` entry routes `/api/proxy/plugin/<name>/<alias>/` to the plugin's backend with the user's token (`authorize: true`) unless noted. The console-plugins READMEs and their `deploy/plugin-proxy-entry.sh` give the exact entries. [`console-deployment-patch.yaml`](console-deployment-patch.yaml) has the full `BRIDGE_PLUGINS` value with placeholders.
+
+Images to rebuild when a patch here changes: the plugin's own (`royal-road-<plugin>` workflows), and the console image for changes under `frontend/`.
+
 ## CRDs
 
 `crds/` holds OpenShift CRDs that only the console reads (see
@@ -785,8 +818,14 @@ Each step is safe on its own; nothing changes for users until step 4.
    **Open Observe tab** opens the tab. Lightspeed's answers about a workload
    link to it.
 
+The console image links its alerts to observe-plugin too: the Overview
+Status card's **View alerts**, an alert's **View details**, and the
+notification drawer open `/observe/alerts` (with `ns` and `focus=alert:<name>`),
+not the hidden `/monitoring/alerts` pages.
+
 **Rollback:** remove `observe-plugin` from `BRIDGE_PLUGINS` (and
-`BRIDGE_I18N_NAMESPACES`). The topology link can stay; without observe-plugin
+`BRIDGE_I18N_NAMESPACES`). The console's alert links then reach a missing
+page; open alerts at `/monitoring/alerts` by URL. The topology link can stay; without observe-plugin
 it opens the workload page with a missing tab. Patches 0003 and 0004 can stay
 too. Patch 0006 can't: it removes the Alerting menu item that Observe › Alerts
 replaces, so also roll monitoring-plugin back to an image without it, or the
@@ -814,7 +853,8 @@ see [Dashboards](#dashboards)).
 ### Versions
 
 The set COO **1.5.2** runs on consoles 4.22 and newer, all public quay.io
-images pinned by digest: monitoring-console-plugin v1.0.0, perses-operator
+images pinned by digest: monitoring-console-plugin v1.1.0 (production moved
+from v1.0.0), perses-operator
 v0.4.0, Perses v0.54.0, CRDs from `deploy/perses/crds/` at tag v1.5.2.
 COO 1.4's plugin (v0.5.3) uses react-router 5 and fails on this console with
 `(0, r.useHistory) is not a function`; COO 1.5 added a separate plugin build
@@ -827,6 +867,14 @@ pages expect: their API path is hard-coded to
 `/api/proxy/plugin/monitoring-console-plugin/perses/` and their i18n namespace
 to `plugin__monitoring-console-plugin`. Adding `perses-dashboards` to our own
 `monitoring-plugin` would need patches for both, so no build change.
+
+COO's English catalog has no `Dashboards (Perses)`, the name of its own menu
+item (the item is defined in `config/perses-dashboards.patch.json`, which
+upstream's i18n extraction does not read). The menu shows the key itself,
+which is the English text, and the console reports the missing key once per
+page load rather than on every render. The fix belongs upstream
+(openshift/monitoring-plugin: add the key to `web/locales/en/`); our
+`monitoring-plugin` build cannot supply another plugin's namespace.
 
 ### Why not run COO itself
 
