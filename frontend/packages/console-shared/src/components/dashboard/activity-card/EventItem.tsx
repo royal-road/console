@@ -1,5 +1,11 @@
 import { memo } from 'react';
-import { AccordionContent, AccordionItem, AccordionToggle, Icon } from '@patternfly/react-core';
+import {
+  AccordionContent,
+  AccordionItem,
+  AccordionToggle,
+  Icon,
+  Label,
+} from '@patternfly/react-core';
 import { css } from '@patternfly/react-styles';
 import { useTranslation } from 'react-i18next';
 import { typeFilter, getLastTime } from '@console/internal/components/events';
@@ -12,11 +18,12 @@ import { YellowExclamationTriangleIcon } from '../../status/icons';
 
 const propsAreEqual = (prevProps: EventItemProps, nextProps: EventItemProps) =>
   prevProps.event.metadata.uid === nextProps.event.metadata.uid &&
+  (prevProps.similar?.length ?? 0) === (nextProps.similar?.length ?? 0) &&
   getLastTime(prevProps.event) === getLastTime(nextProps.event) &&
   prevProps.isExpanded === nextProps.isExpanded &&
   prevProps.onToggle === nextProps.onToggle;
 
-const EventItem = memo<EventItemProps>(({ event, isExpanded, onToggle }) => {
+const EventItem = memo<EventItemProps>(({ event, similar = [], isExpanded, onToggle }) => {
   const { t } = useTranslation('console-shared');
   const { involvedObject, message, metadata } = event;
   const lastTime = getLastTime(event);
@@ -51,7 +58,13 @@ const EventItem = memo<EventItemProps>(({ event, isExpanded, onToggle }) => {
             {!expanded && (
               <>
                 <ResourceIcon kind={involvedObject.kind} />
+                <span className="co-recent-item__title-name">{involvedObject.name}</span>
                 <div className="co-recent-item__title-message-text">{message}</div>
+                {similar.length > 0 && (
+                  <Label isCompact className="co-recent-item__title-similar">
+                    {t('+{{count}} more', { count: similar.length })}
+                  </Label>
+                )}
               </>
             )}
           </div>
@@ -73,6 +86,22 @@ const EventItem = memo<EventItemProps>(({ event, isExpanded, onToggle }) => {
             />
           </div>
           <div className="co-recent-item__content-message">{message}</div>
+          {similar.length > 0 && (
+            <div className="co-recent-item__content-similar">
+              <div className="pf-v6-u-text-color-subtle">
+                {t('Same reason on {{count}} more objects:', { count: similar.length })}
+              </div>
+              {similar.map((e) => (
+                <ResourceLink
+                  key={e.metadata.uid}
+                  kind={referenceFor(e.involvedObject)}
+                  namespace={e.involvedObject.namespace}
+                  name={e.involvedObject.name}
+                  title={e.message}
+                />
+              ))}
+            </div>
+          )}
         </div>
       </AccordionContent>
     </AccordionItem>
@@ -83,6 +112,8 @@ export default EventItem;
 
 type EventItemProps = {
   event: EventKind;
+  /** Royal Road: older events with the same reason on other objects, shown as one row. */
+  similar?: EventKind[];
   isExpanded: (key: string) => boolean;
   onToggle: (key: string) => void;
 };

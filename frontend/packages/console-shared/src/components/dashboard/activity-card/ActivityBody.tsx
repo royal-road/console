@@ -34,6 +34,28 @@ export const Activity: FC<ActivityProps> = ({ timestamp, children }) => {
   );
 };
 
+// Royal Road: one row per reason and object kind in a namespace, so a rollout's or crash loop's
+// events on many pods read as one row ("+4 more") instead of filling the card. Events arrive
+// newest first; each group sits where its newest event is.
+export const groupSimilarEvents = (
+  events: EventKind[],
+): { event: EventKind; similar: EventKind[] }[] => {
+  const groups = new Map<string, { event: EventKind; similar: EventKind[] }>();
+  events.forEach((event) => {
+    const { involvedObject, reason, type } = event;
+    const key = reason
+      ? [type, reason, involvedObject?.kind, involvedObject?.namespace].join('|')
+      : event.metadata.uid;
+    const group = groups.get(key);
+    if (group) {
+      group.similar.push(event);
+    } else {
+      groups.set(key, { event, similar: [] });
+    }
+  });
+  return [...groups.values()];
+};
+
 const RecentEventsBodyContent: FC<RecentEventsBodyContentProps> = ({
   eventsData,
   eventsLoaded,
@@ -85,7 +107,7 @@ const RecentEventsBodyContent: FC<RecentEventsBodyContentProps> = ({
 
   const filteredEvents = filter ? currentEventsData.filter(filter) : currentEventsData;
   const sortedEvents: EventKind[] = sortEvents(filteredEvents);
-  const lastEvents = sortedEvents.slice(0, 50);
+  const lastEvents = groupSimilarEvents(sortedEvents).slice(0, 50);
   if (sortedEvents.length === 0) {
     return (
       <Activity>
@@ -100,8 +122,14 @@ const RecentEventsBodyContent: FC<RecentEventsBodyContentProps> = ({
         headingLevel="h5"
         className="co-activity-card__recent-accordion"
       >
-        {lastEvents.map((e) => (
-          <EventItem key={e.metadata.uid} isExpanded={isExpanded} onToggle={onToggle} event={e} />
+        {lastEvents.map(({ event, similar }) => (
+          <EventItem
+            key={event.metadata.uid}
+            isExpanded={isExpanded}
+            onToggle={onToggle}
+            event={event}
+            similar={similar}
+          />
         ))}
       </Accordion>
     </>

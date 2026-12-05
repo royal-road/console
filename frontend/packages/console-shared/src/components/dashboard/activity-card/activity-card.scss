@@ -146,6 +146,25 @@
   overflow: hidden;
 }
 
+.co-recent-item__title-name {
+  flex-shrink: 0;
+  font-weight: var(--pf-t--global--font--weight--body--bold);
+  margin-right: var(--pf-t--global--spacer--xs);
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.co-recent-item__title-similar {
+  flex-shrink: 0;
+  margin-left: var(--pf-t--global--spacer--xs);
+}
+
+.co-recent-item__content-similar {
+  margin-top: var(--pf-t--global--spacer--sm);
+}
+
 .co-recent-item__title-message-text {
   overflow: hidden;
   text-overflow: ellipsis;
