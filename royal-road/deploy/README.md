@@ -402,6 +402,78 @@ after that.
 - Rollback: remove `BRIDGE_SESSION_SECRET_NAMESPACE`. Users sign in once more.
   Then delete the `console-sessions` namespace.
 
+## Native app sign-in
+
+The native app, in the `royal-road/console-app` repository, signs the user in
+at Dex itself and sends the ID token to the bridge in an `Authorization: Bearer`
+header. It needs two changes, both off by default. Without them the app reaches
+the console and then says that the console does not accept app sign-in yet.
+
+1. **Dex: a client for the app, trusted by the console's client.**
+
+   ```yaml
+   staticClients:
+     - id: <console-client-id> # the client the console already uses, otherwise unchanged
+       trustedPeers:
+         - console-native
+     - id: console-native
+       name: Console native app
+       secretEnv: CONSOLE_NATIVE_CLIENT_SECRET
+       redirectURIs:
+         - com.royalroad.console://signed-in
+   ```
+
+   The client id and the redirect URI are constants of the app
+   (the app's `ARCHITECTURE.md`, Sign-in). `trustedPeers` lets the
+   app request the scope `audience:server:client_id:<console-client-id>`. Dex
+   then puts the console's client id into the token's `aud` and names the app in
+   `azp`. kube-apiserver requires that `aud` contains the client id it is
+   configured with, so the token should pass there as well. That step is not
+   verified yet, see below. The app also requests `offline_access` and
+   refreshes the ID token itself. Dex rotates the refresh token on each use.
+
+   Set `CONSOLE_NATIVE_CLIENT_SECRET` in Dex's environment to the client's
+   secret. Dex reads it through `secretEnv`, and `secret: <value>` in its place
+   also works. Put the same value into the app's `client-secret.json` before
+   you package the app (the app's `README.md`, Commands). The app sends the
+   secret on the code exchange and on every refresh, and keeps PKCE, because
+   anyone with the package can read the secret. Every Dex the app signs in at
+   must hold the same secret, because a package carries one.
+
+   To rotate the secret, change it in Dex and ship a package with the new
+   value. Dex then refuses the next refresh of each app that carries the old
+   secret, which signs that session out. Sign-in in that app fails until the
+   user installs a package with the new secret.
+
+2. **Console Deployment: accept the app's tokens.** Set
+   `BRIDGE_USER_AUTH_OIDC_BEARER_AUTHORIZED_PARTIES=console-native` (flag
+   `--user-auth-oidc-bearer-authorized-parties`, OIDC only). The bridge then
+   authenticates a request whose `Authorization` header carries an ID token
+   that verifies as a session's token does and whose `azp` is in this list.
+   Such a request skips the CSRF check, because it carries no cookie. With the
+   variable unset the bridge behaves as before. It is not in
+   `console-deployment-patch.yaml`. Add it there when you turn this on.
+
+The app needs to reach the console and the Dex issuer from the device. It
+finds the issuer by itself: `auth/login` redirects to Dex with the console's
+client id, and the app reads Dex's discovery document from there.
+
+Production checks after turning it on:
+
+- The app's sign-in page is Dex's, and after it the app shows the cluster.
+- A user with `view` in one namespace sees that namespace and gets the API
+  server's refusal elsewhere, as in the web console.
+- `kubectl` and the web console still sign in as before.
+
+Not verified yet: tokens from a real Dex, and kube-apiserver accepting a token
+whose `aud` has two entries. Both were checked only against a stand-in issuer
+that signs tokens in Dex's shape. The client secret was checked only in the
+app's headless tests, against their fake issuer.
+
+Rollback: remove the bridge's variable, and the `console-native` client and its
+secret's variable from Dex. The app then shows its "does not accept app
+sign-in" notice again.
+
 ## Recording rules
 
 Apply `monitoring/console-recording-rules.yaml`, a VMRule. Replace

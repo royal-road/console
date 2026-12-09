@@ -10,6 +10,7 @@ Newest first. One entry per work package from `FORK.md`.
 - Verified with `go test ./pkg/auth/... ./pkg/middleware/... ./pkg/server/... ./cmd/bridge/...`, and over HTTP against the built bridge, with a test issuer that signs tokens in Dex's shape and a stub API server behind the Kubernetes proxy. An accepted token reaches the API server on a GET and on a POST with no CSRF token. A token with another `azp`, another audience, no `azp`, no `sub`, a past expiry or a changed signature gets 401. The accepted token gets 401 when the flag is unset.
 - A WebSocket upgrade that carries the header was checked the same way, with a stand-in API server that reports the headers it receives. The bridge admits the upgrade and forwards the same token upstream with no cookie. An upgrade with no credentials, another `azp` or a past expiry gets 401, and with the flag unset every upgrade gets 401.
 - Not verified yet: tokens from a real Dex, kube-apiserver accepting a two-entry `aud`, and one run from the app through a bridge with the flag set to a real API server.
+- `royal-road/deploy/README.md` has a section, Native app sign-in, on the two changes that turn on sign-in from the native app. Dex gets a client `console-native` with a secret, which the console's client trusts, and the bridge gets the flag above. The app is in the `royal-road/console-app` repository.
 
 ## Console polish (2026-12-05)
 
