@@ -42,9 +42,9 @@ spec:
             # Remove to turn the hints off.
             - name: BRIDGE_KUBERNETES_RELEASE_INFO_URL
               value: https://endoflife.date/api/kubernetes.json
-            # Native app sign-in (README.md, "Native app sign-in"). Accepts the
-            # ID tokens Dex issues to console-native. Does nothing until Dex has
-            # that client. Remove to turn it off.
+            # Native app sign-in (native-app.md). Accepts the ID tokens Dex
+            # issues to console-native, once Dex has that client, and answers
+            # 401 to a bearer token it rejects. Remove to turn it off.
             - name: BRIDGE_USER_AUTH_OIDC_BEARER_AUTHORIZED_PARTIES
               value: console-native
           volumeMounts:
