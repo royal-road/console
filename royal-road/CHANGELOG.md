@@ -2,6 +2,15 @@
 
 Newest first. One entry per work package from `FORK.md`.
 
+## Native app: bearer authentication
+
+- Core patch: with `--user-auth-oidc-bearer-authorized-parties` (`BRIDGE_USER_AUTH_OIDC_BEARER_AUTHORIZED_PARTIES`, OIDC only), the bridge authenticates a request that carries `Authorization: Bearer <ID token>`. The token must pass the checks a session's ID token passes (issuer, signature, expiry, and the console's client id in `aud`), and its `azp` claim must be one of the listed client ids. Such a request skips the CSRF check and reads no cookie, because a browser does not attach that header on its own. Every other request takes the cookie path as before, including one whose token is rejected. Without the flag, behaviour is unchanged.
+- The `azp` rule fits Dex's cross-client trust. A client that the console's client lists in `trustedPeers` requests the scope `audience:server:client_id:<console client id>`. Dex then issues `aud: [<console client id>, <that client>]` and `azp: <that client>`.
+- The code is `pkg/auth/oauth2/bearer.go` (verification) and `pkg/middleware/bearer.go` (the header). `server.go` wraps the cookie chain only when the flag is set. `AuthMiddleware` and the `Authenticator` interface are untouched.
+- Verified with `go test ./pkg/auth/... ./pkg/middleware/... ./pkg/server/... ./cmd/bridge/...`, and over HTTP against the built bridge, with a test issuer that signs tokens in Dex's shape and a stub API server behind the Kubernetes proxy. An accepted token reaches the API server on a GET and on a POST with no CSRF token. A token with another `azp`, another audience, no `azp`, no `sub`, a past expiry or a changed signature gets 401. The accepted token gets 401 when the flag is unset.
+- A WebSocket upgrade that carries the header was checked the same way, with a stand-in API server that reports the headers it receives. The bridge admits the upgrade and forwards the same token upstream with no cookie. An upgrade with no credentials, another `azp` or a past expiry gets 401, and with the flag unset every upgrade gets 401.
+- Not verified yet: tokens from a real Dex, kube-apiserver accepting a two-entry `aud`, and one run from the app through a bridge with the flag set to a real API server.
+
 ## Console polish (2026-12-05)
 
 - Core patch: alert links open observe-plugin's Alerts page. The Overview Status card's **View alerts** and **View all N alerts**, the project dashboard's alert list, an alert's **View details**, and the notification drawer open `/observe/alerts` (`ns=<namespace>&focus=alert:<name>` for one alert) instead of the hidden `/monitoring/alerts` pages (`monitoring/utils.ts`: `OBSERVE_ALERTS_URL`, `observeAlertURL`).

@@ -156,6 +156,7 @@ type Server struct {
 	AuthMetrics                         *auth.Metrics
 	BaseURL                             *url.URL
 	AdditionalBaseURLs                  []*url.URL
+	BearerAuthenticator                 middleware.BearerAuthenticator // nil unless --user-auth-oidc-bearer-authorized-parties is set
 	Branding                            string
 	Capabilities                        []operatorv1.Capability
 	CatalogdProxyConfig                 *proxy.Config
@@ -301,14 +302,18 @@ func (s *Server) HTTPHandler() (http.Handler, error) {
 
 	authenticator := s.Authenticator
 	authHandler := func(h http.HandlerFunc) http.HandlerFunc {
-		return middleware.AuthMiddleware(authenticator, s.CSRFVerifier, h)
+		cookieAuth := middleware.AuthMiddleware(authenticator, s.CSRFVerifier, h)
+		if s.BearerAuthenticator == nil {
+			return cookieAuth
+		}
+		return middleware.WithBearerAuth(s.BearerAuthenticator, cookieAuth, h)
 	}
 
 	// Deprecated: Use authMiddleware and auth.GetUserFromContext instead so that we can make better
 	// use of the ServeHTTP function on the http.Handler interface, and make it easier to pass around
 	// handler functions with the correct signature.
 	authHandlerWithUser := func(h middleware.HandlerWithUser) http.HandlerFunc {
-		return middleware.AuthMiddleware(s.Authenticator, s.CSRFVerifier, func(w http.ResponseWriter, r *http.Request) {
+		return authHandler(func(w http.ResponseWriter, r *http.Request) {
 			user := auth.GetUserFromRequestContext(r)
 			if user == nil {
 				klog.Errorf("user not found in context")
