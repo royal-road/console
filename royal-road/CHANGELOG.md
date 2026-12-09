@@ -21,7 +21,7 @@ Newest first. One entry per work package from `FORK.md`.
 - Dex keeps one refresh token per user for each client. When the same user signs in to the app on a second device, the first device's next refresh fails, which signs it out. Measured on the stand-in's Dex: after a second sign-in the first one's refresh got `invalid_grant` and the second's succeeded. Dex's `server/tokens/refresh_store.go` replaces the stored token.
 - `royal-road/deploy/console-deployment-patch.yaml` sets `BRIDGE_USER_AUTH_OIDC_BEARER_AUTHORIZED_PARTIES=console-native`. App sign-in works only once Dex has the `console-native` client, because no other token carries that `azp`, so the Dex change in `native-app.md` turns it on by itself. A request with a bearer token the bridge rejects gets 401 from the moment the variable is set.
 - `royal-road/deploy/native-app.md`, linked from the README's Native app sign-in section, has the two changes that turn on sign-in from the native app. Dex gets a client `console-native` with a secret, which the console's client trusts, and the bridge gets the flag above. The app is in the `royal-road/console-app` repository.
-- `royal-road/dev/seed-cluster.sh` adds a Deployment, a StatefulSet, a Job, a CronJob and a Deployment that crash-loops, in `demo-workloads`. It adds no DaemonSet.
+- `royal-road/dev/seed-cluster.sh` adds a Deployment, a StatefulSet, a Job, a CronJob and a Deployment that crash-loops, in `demo-workloads`. It adds no DaemonSet. The manifests are in `royal-road/dev/demo-workloads.yaml`, which `kubectl apply -f` takes on its own, and `demo-workloads-job.yaml`, which the script creates only when the Job is missing, because `kubectl apply` cannot change the pod template of an existing Job.
 
 ## Console polish (2026-12-05)
 

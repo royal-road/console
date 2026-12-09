@@ -1,0 +1,17 @@
+# A Job for the native app's lists. kubectl apply cannot change the pod
+# template of an existing Job, so seed-cluster.sh creates it only when it is
+# missing.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  namespace: demo-workloads
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: busybox:1.38.0
+          command: ["sh", "-c", "echo migrating; sleep 3; echo done"]
