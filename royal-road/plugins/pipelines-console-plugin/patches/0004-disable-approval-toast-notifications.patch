@@ -1,11 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Kanadaj <kanadaj@royalroad.com>
-Date: Wed, 9 Dec 2026 14:39:03 +0000
+Date: Wed, 9 Dec 2026 15:09:02 +0000
 Subject: [PATCH] Disable floating ApprovalTask toast notifications
 
 Remove the pipelineApprovalContext console.context-provider extension
-from console-extensions.json so the plugin no longer mounts
-usePipelineApprovalToast globally in the console shell.
+from console-extensions.json and its exposedModules entry from
+package.json so the plugin no longer mounts usePipelineApprovalToast
+globally in the console shell and passes DynamicRemotePlugin extension
+validation.
 
 usePipelineApprovalToast watches ApprovalTask resources across
 namespaces and pops floating toast alerts for pending approvals. No
@@ -14,7 +16,8 @@ and the ApprovalTasks list page, PipelineRun ApprovalTasks tab,
 ApprovalTask details items, and ApprovalTask actions remain intact.
 ---
  console-extensions.json | 14 --------------
- 1 file changed, 14 deletions(-)
+ package.json            |  1 -
+ 2 files changed, 15 deletions(-)
 
 diff --git a/console-extensions.json b/console-extensions.json
 index f22617b..59c5973 100644
@@ -41,3 +44,15 @@ index f22617b..59c5973 100644
    {
      "type": "console.context-provider",
      "properties": {
+diff --git a/package.json b/package.json
+index 00f5d3d..76c68b7 100644
+--- a/package.json
++++ b/package.json
+@@ -149,7 +149,6 @@
+       "pipelineRunDetails": "./components/pipelineRuns-details",
+       "outputsComponent": "./components/outputs",
+       "toastContext": "./components/toast",
+-      "pipelineApprovalContext": "./components/approval-tasks/approval-notification",
+       "pipelineBuilder": "./components/pipeline-builder",
+       "catalog": "./components/catalog",
+       "taskDetails": "./components/tasks",
