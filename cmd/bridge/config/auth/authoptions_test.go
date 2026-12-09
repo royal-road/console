@@ -73,6 +73,15 @@ func TestAuthOptions_BearerAuthorizedParties(t *testing.T) {
 			want: []string{"native-app"},
 		},
 		{
+			name: "oidc with spaces around entries",
+			args: withBearerAuthorizedParties(oidc, " native-app , command-line-app"),
+			want: []string{"native-app", "command-line-app"},
+		},
+		{
+			name: "oidc with only spaces",
+			args: withBearerAuthorizedParties(oidc, " , "),
+		},
+		{
 			name: "openshift without the flag",
 			args: openShift,
 		},
@@ -84,6 +93,10 @@ func TestAuthOptions_BearerAuthorizedParties(t *testing.T) {
 		{
 			name: "openshift with an empty flag",
 			args: withBearerAuthorizedParties(openShift, ""),
+		},
+		{
+			name: "openshift with only spaces",
+			args: withBearerAuthorizedParties(openShift, " "),
 		},
 		{
 			name: "disabled without the flag",

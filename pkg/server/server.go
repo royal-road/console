@@ -302,11 +302,10 @@ func (s *Server) HTTPHandler() (http.Handler, error) {
 
 	authenticator := s.Authenticator
 	authHandler := func(h http.HandlerFunc) http.HandlerFunc {
-		cookieAuth := middleware.AuthMiddleware(authenticator, s.CSRFVerifier, h)
-		if s.BearerAuthenticator == nil {
-			return cookieAuth
-		}
-		return middleware.WithBearerAuth(s.BearerAuthenticator, cookieAuth, h)
+		return middleware.AuthMiddleware(authenticator, s.CSRFVerifier, h)
+	}
+	if s.BearerAuthenticator != nil {
+		authHandler = middleware.WithBearerAuth(s.BearerAuthenticator, authHandler)
 	}
 
 	// Deprecated: Use authMiddleware and auth.GetUserFromContext instead so that we can make better

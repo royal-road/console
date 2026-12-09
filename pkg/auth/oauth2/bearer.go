@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/openshift/console/pkg/auth"
 	"github.com/openshift/console/pkg/auth/sessions"
@@ -27,11 +28,19 @@ type bearerClaims struct {
 // NewBearerAuthenticator returns a BearerAuthenticator that verifies ID tokens
 // the way authenticator verifies the ID tokens of its sessions, and accepts
 // those whose azp claim is one of authorizedParties. It supports the OIDC auth
-// source only.
+// source only, and needs at least one authorized party, none of them blank.
 func NewBearerAuthenticator(authenticator *OAuth2Authenticator, authorizedParties []string) (*BearerAuthenticator, error) {
+	if authenticator == nil {
+		return nil, errors.New("bearer authentication requires an authenticator")
+	}
+
 	oidcLogin, ok := authenticator.loginMethod.(*oidcAuth)
 	if !ok {
 		return nil, errors.New("bearer authentication requires the OIDC auth source")
+	}
+
+	if len(authorizedParties) == 0 {
+		return nil, errors.New("bearer authentication requires at least one authorized party")
 	}
 
 	bearer := &BearerAuthenticator{
@@ -40,6 +49,10 @@ func NewBearerAuthenticator(authenticator *OAuth2Authenticator, authorizedPartie
 	}
 
 	for _, authorizedParty := range authorizedParties {
+		if strings.TrimSpace(authorizedParty) == "" {
+			return nil, fmt.Errorf("authorized party %q is blank", authorizedParty)
+		}
+
 		bearer.authorizedParties[authorizedParty] = struct{}{}
 	}
 

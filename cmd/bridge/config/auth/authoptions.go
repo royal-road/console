@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"slices"
+	"strings"
 
 	"github.com/coreos/pkg/flagutil"
 
@@ -121,10 +121,15 @@ func (c *AuthOptions) Complete() (*CompletedOptions, error) {
 		c.InactivityTimeoutSeconds = 0
 	}
 
-	// flagutil.StringSliceFlag turns an empty flag value into one empty entry.
-	c.BearerAuthorizedParties = slices.DeleteFunc(c.BearerAuthorizedParties, func(authorizedParty string) bool {
-		return authorizedParty == ""
-	})
+	// flagutil.StringSliceFlag splits on commas only, so "a, b" yields " b" and
+	// an empty value yields one empty entry.
+	var bearerAuthorizedParties []string
+	for _, authorizedParty := range c.BearerAuthorizedParties {
+		if authorizedParty = strings.TrimSpace(authorizedParty); authorizedParty != "" {
+			bearerAuthorizedParties = append(bearerAuthorizedParties, authorizedParty)
+		}
+	}
+	c.BearerAuthorizedParties = bearerAuthorizedParties
 
 	if errs := c.Validate(); len(errs) > 0 {
 		return nil, utilerrors.NewAggregate(errs)

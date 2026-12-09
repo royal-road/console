@@ -91,21 +91,26 @@ func TestWithBearerAuth(t *testing.T) {
 			wantReceivedTokens: []string{acceptedIDToken},
 		},
 		{
-			name:               "rejected bearer falls through to the session",
+			name:               "rejected bearer with a session",
 			method:             http.MethodGet,
 			authorization:      "Bearer " + rejectedIDToken,
 			session:            sessionUser,
-			wantStatus:         http.StatusOK,
-			wantUser:           sessionUser,
-			wantAuthorization:  "Bearer " + sessionUser.Token,
+			wantStatus:         http.StatusUnauthorized,
 			wantReceivedTokens: []string{rejectedIDToken},
 		},
 		{
-			name:               "rejected bearer on a POST still needs a CSRF token",
+			name:               "rejected bearer on a POST with a session",
 			method:             http.MethodPost,
 			authorization:      "Bearer " + rejectedIDToken,
 			session:            sessionUser,
-			wantStatus:         http.StatusForbidden,
+			wantStatus:         http.StatusUnauthorized,
+			wantReceivedTokens: []string{rejectedIDToken},
+		},
+		{
+			name:               "rejected bearer on a POST without a session",
+			method:             http.MethodPost,
+			authorization:      "Bearer " + rejectedIDToken,
+			wantStatus:         http.StatusUnauthorized,
 			wantReceivedTokens: []string{rejectedIDToken},
 		},
 		{
@@ -169,8 +174,10 @@ func TestWithBearerAuth(t *testing.T) {
 
 			bearer := &fakeBearerAuthenticator{}
 			csrfVerifier := csrfverifier.NewCSRFVerifier([]*url.URL{{Scheme: "https", Host: "console.example.com"}}, true)
-			cookieAuth := AuthMiddleware(sessionAuthenticator{user: tt.session}, csrfVerifier, h)
-			handler := WithBearerAuth(bearer, cookieAuth, h)
+			cookieAuth := func(h http.HandlerFunc) http.HandlerFunc {
+				return AuthMiddleware(sessionAuthenticator{user: tt.session}, csrfVerifier, h)
+			}
+			handler := WithBearerAuth(bearer, cookieAuth)(h)
 
 			req := httptest.NewRequest(tt.method, "/api/kubernetes/version", nil)
 			if tt.authorization != "" {
