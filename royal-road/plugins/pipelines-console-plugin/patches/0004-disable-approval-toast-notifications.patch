@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kanadaj <kanadaj@royalroad.com>
+Date: Wed, 9 Dec 2026 14:39:03 +0000
+Subject: [PATCH] Disable floating ApprovalTask toast notifications
+
+Remove the pipelineApprovalContext console.context-provider extension
+from console-extensions.json so the plugin no longer mounts
+usePipelineApprovalToast globally in the console shell.
+
+usePipelineApprovalToast watches ApprovalTask resources across
+namespaces and pops floating toast alerts for pending approvals. No
+other code consumes PipelineApprovalContext or usePipelineApprovalToast,
+and the ApprovalTasks list page, PipelineRun ApprovalTasks tab,
+ApprovalTask details items, and ApprovalTask actions remain intact.
+---
+ console-extensions.json | 14 --------------
+ 1 file changed, 14 deletions(-)
+
+diff --git a/console-extensions.json b/console-extensions.json
+index f22617b..59c5973 100644
+--- a/console-extensions.json
++++ b/console-extensions.json
+@@ -330,20 +330,6 @@
+       "abbr": "TC"
+     }
+   },
+-  {
+-    "type": "console.context-provider",
+-    "properties": {
+-      "provider": {
+-        "$codeRef": "pipelineApprovalContext.PipelineApprovalContextProvider"
+-      },
+-      "useValueHook": {
+-        "$codeRef": "pipelineApprovalContext.usePipelineApprovalToast"
+-      }
+-    },
+-    "flags": {
+-      "required": ["OPENSHIFT_PIPELINE_APPROVAL_TASK"]
+-    }
+-  },
+   {
+     "type": "console.context-provider",
+     "properties": {
