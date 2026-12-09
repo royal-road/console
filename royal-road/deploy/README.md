@@ -428,9 +428,11 @@ the console and then says that the console does not accept app sign-in yet.
    app request the scope `audience:server:client_id:<console-client-id>`. Dex
    then puts the console's client id into the token's `aud` and names the app in
    `azp`. kube-apiserver requires that `aud` contains the client id it is
-   configured with, so the token should pass there as well. That step is not
-   verified yet, see below. The app also requests `offline_access` and
-   refreshes the ID token itself. Dex rotates the refresh token on each use.
+   configured with, and accepts the token with the second entry (verified, see
+   below). The app also requests `offline_access` and refreshes the ID token
+   itself. Dex rotates the refresh token on each use, and keeps one refresh
+   token per user for each client. So when a user signs in to the app on a
+   second device, the first device's next refresh fails and signs it out.
 
    Set `CONSOLE_NATIVE_CLIENT_SECRET` in Dex's environment to the client's
    secret. Dex reads it through `secretEnv`, and `secret: <value>` in its place
@@ -451,8 +453,10 @@ the console and then says that the console does not accept app sign-in yet.
    authenticates a request whose `Authorization` header carries an ID token
    that verifies as a session's token does and whose `azp` is in this list.
    Such a request skips the CSRF check, because it carries no cookie. With the
-   variable unset the bridge behaves as before. It is not in
-   `console-deployment-patch.yaml`. Add it there when you turn this on.
+   variable unset the bridge behaves as before.
+   [`console-deployment-patch.yaml`](console-deployment-patch.yaml) sets it.
+   It does nothing until Dex has the client from step 1, because Dex issues
+   no token with `azp: console-native` before then.
 
 The app needs to reach the console and the Dex issuer from the device. It
 finds the issuer by itself: `auth/login` redirects to Dex with the console's
@@ -465,10 +469,31 @@ Production checks after turning it on:
   server's refusal elsewhere, as in the web console.
 - `kubectl` and the web console still sign in as before.
 
-Not verified yet: tokens from a real Dex, and kube-apiserver accepting a token
-whose `aud` has two entries. Both were checked only against a stand-in issuer
-that signs tokens in Dex's shape. The client secret was checked only in the
-app's headless tests, against their fake issuer.
+Verified on 2026-12-09 in a local stand-in, not in production: an Apple
+`container cluster` (Kubernetes 1.35.5) whose kube-apiserver trusts Dex
+v2.46.1 (Kubernetes storage, the clients from step 1) through
+`--oidc-issuer-url`, `--oidc-client-id=openshift-console` and
+`--oidc-username-claim=email`, the flags that
+[`web-terminal/README.md`](web-terminal/README.md) gives for production. This
+fork's bridge ran off-cluster with the variable set and
+`BRIDGE_USER_AUTH_OIDC_TOKEN_SCOPES=email,profile,groups`. The user had `view`
+in one namespace.
+
+- The app, on the iOS simulator, signed in through Dex's page with its client
+  secret. It listed the pods of that namespace, showed the API server's
+  refusal for all namespaces, and streamed a pod's log.
+- A script that signs in as the app does checked the rest. Dex issued
+  `aud: [openshift-console, console-native]` and `azp: console-native`, and
+  kube-apiserver accepted that token sent to it directly, with the same
+  access and refusals. Through the bridge, a POST with no CSRF token worked. A
+  refresh returned a token of the same shape and a new refresh token, and Dex
+  refused the old one. The bridge refused a `console-native` token without the
+  audience scope and the console's own ID token, and refused the app's token
+  with the variable unset. The web console's sign-in, made by the script as a
+  browser makes it, worked as before, its CSRF check included.
+
+Not verified: kube-apiserver on an `AuthenticationConfiguration`, the bridge
+in-cluster, packaged apps on macOS and Android, and production's Dex.
 
 Rollback: remove the bridge's variable, and the `console-native` client and its
 secret's variable from Dex. The app then shows its "does not accept app
