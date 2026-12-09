@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -89,6 +90,88 @@ func TestProxyDecodeSubprotocol(t *testing.T) {
 		if decoded != test.decoded {
 			t.Errorf("decoded %v as %v but expected %v", test.encoded, decoded, test.decoded)
 		}
+	}
+}
+
+func TestProxyExecExitCommand(t *testing.T) {
+	binaryExit := append([]byte{0}, []byte("exit\r")...)
+
+	tests := []struct {
+		name        string
+		subprotocol string
+		wantType    int
+		wantMessage []byte
+	}{
+		{name: "no subprotocol", subprotocol: "", wantType: websocket.BinaryMessage, wantMessage: binaryExit},
+		{name: "v4", subprotocol: "v4.channel.k8s.io", wantType: websocket.BinaryMessage, wantMessage: binaryExit},
+		{name: "v5", subprotocol: "v5.channel.k8s.io", wantType: websocket.BinaryMessage, wantMessage: binaryExit},
+		{name: "base64", subprotocol: "base64.channel.k8s.io", wantType: websocket.TextMessage, wantMessage: []byte("0ZXhpdA0=")},
+		{name: "unknown subprotocol", subprotocol: "other.k8s.io", wantType: -1},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			type message struct {
+				messageType int
+				data        []byte
+			}
+
+			received := make(chan message, 1)
+			var subprotocols []string
+			if test.subprotocol != "" {
+				subprotocols = []string{test.subprotocol}
+			}
+
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(received)
+
+				upgrader := &websocket.Upgrader{Subprotocols: subprotocols, CheckOrigin: func(*http.Request) bool { return true }}
+				ws, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					t.Errorf("backend failed to upgrade: %v", err)
+					return
+				}
+				defer ws.Close()
+
+				messageType, data, err := ws.ReadMessage()
+				if err == nil {
+					received <- message{messageType, data}
+				}
+			}))
+			defer backend.Close()
+
+			endpoint, err := url.Parse(backend.URL)
+			if err != nil {
+				t.Fatalf("error parsing the backend URL: %v", err)
+			}
+
+			proxyServer := httptest.NewServer(NewProxy(&Config{Endpoint: endpoint}))
+			defer proxyServer.Close()
+
+			dialer := &websocket.Dialer{Subprotocols: subprotocols}
+			client, _, err := dialer.Dial(toWSScheme(proxyServer.URL)+"/api/v1/namespaces/default/pods/web/exec", nil)
+			if err != nil {
+				t.Fatalf("error connecting to exec: %v", err)
+			}
+
+			// Dropping the connection without a close frame is what a lost network does.
+			client.Close()
+
+			select {
+			case got, ok := <-received:
+				if !ok {
+					if test.wantMessage != nil {
+						t.Fatalf("the backend received no message, want %q", test.wantMessage)
+					}
+					return
+				}
+				if got.messageType != test.wantType || string(got.data) != string(test.wantMessage) {
+					t.Errorf("the backend received %q (type %d), want %q (type %d)", got.data, got.messageType, test.wantMessage, test.wantType)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the backend saw no end of the connection")
+			}
+		})
 	}
 }
 

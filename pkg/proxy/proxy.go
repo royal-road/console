@@ -339,7 +339,8 @@ func sendExecExitCommand(backend *websocket.Conn) {
 		exitCmd := base64.StdEncoding.EncodeToString([]byte("exit\r"))
 		msg = []byte("0" + exitCmd)
 		msgType = websocket.TextMessage
-	case "v4.channel.k8s.io", "v5.channel.k8s.io":
+	// A client that names no subprotocol gets the API server's binary channel protocol.
+	case "", "v4.channel.k8s.io", "v5.channel.k8s.io":
 		msg = append([]byte{0}, []byte("exit\r")...)
 		msgType = websocket.BinaryMessage
 	default:

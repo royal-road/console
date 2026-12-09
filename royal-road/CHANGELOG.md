@@ -2,6 +2,11 @@
 
 Newest first. One entry per work package from `FORK.md`.
 
+## Exec without a subprotocol ends its shell
+
+- Core patch: when a client that opened `exec` without a WebSocket subprotocol disconnects, the bridge now sends `exit` to the shell, as it already did for the `v4`, `v5` and `base64` channel protocols. The native app's pod terminal is such a client, because NSH's `websocket` module cannot send a subprotocol. Before this, each dropped session left a shell running in the pod. The web console names `base64.channel.k8s.io` and is unaffected.
+- Verified with `go test ./pkg/proxy` (the new case fails without the change), and against the dev cluster with the patched proxy in front of the running bridge: a shell whose connection closed or was cut was gone three seconds later, and one opened through the unpatched bridge was still running.
+
 ## Native app: bearer authentication
 
 - Core patch: with `--user-auth-oidc-bearer-authorized-parties` (`BRIDGE_USER_AUTH_OIDC_BEARER_AUTHORIZED_PARTIES`, OIDC only), the bridge authenticates a request that carries `Authorization: Bearer <ID token>`. The token must pass the checks a session's ID token passes (issuer, signature, expiry, and the console's client id in `aud`), and its `azp` claim must be one of the listed client ids. Such a request skips the CSRF check and reads no cookie, because a browser does not attach that header on its own. Every other request takes the cookie path as before, including one whose token is rejected. Without the flag, behaviour is unchanged.
