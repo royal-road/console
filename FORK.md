@@ -81,6 +81,7 @@ The production cluster is not available. Build a local stand-in:
 - Install the OpenShift CRDs that production has (`helmchartrepositories.helm.openshift.io`), plus the ones from `royal-road/deploy/crds/` once a work package adds them. Do not install any other OpenShift CRD; production won't have it.
 - Install the Rook CRDs (CRDs only, no operator) so storage-related flags behave as in production.
 - Install a few Helm releases with several upgrades each, so `superseded` revisions exist.
+- Run a few small workloads for the native app's lists (a Deployment, a StatefulSet, a Job, a CronJob) and a Deployment that crash-loops, so there are pods, logs and restarts to look at. `royal-road/dev/seed-cluster.sh` puts them in `demo-workloads`.
 - Run the bridge off-cluster against kind, following `README.md` ("Native Kubernetes"/off-cluster sections), with `BRIDGE_USER_AUTH=disabled` and a cluster-admin ServiceAccount token. Run plugins with their dev servers or containers, and add them with `--plugins name=http://host:port/`.
 - On macOS, `royal-road/dev/container-cluster-up.sh` builds the same environment with Apple's `container cluster` (apple/container 1.7.1 or later), and `DEV_CLUSTER=container-cluster` points `royal-road/dev/run-bridge.sh` at it.
 - Optional, for Observe testing: add a Prometheus-compatible endpoint to kind and point `--k8s-mode-off-cluster-thanos` and `--k8s-mode-off-cluster-alertmanager` at it.

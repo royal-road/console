@@ -5,6 +5,9 @@
 #   - Rook CRDs (no operator), so storage-related flags behave as in production
 #   - the prometheus-operator Prometheus CRD, which production also has
 #   - a few Helm releases with several upgrades each, so superseded revisions exist
+#   - a few small workloads for the native app's lists, in demo-workloads:
+#     a Deployment, a StatefulSet, a Job, a CronJob, and a Deployment that
+#     crash-loops
 #   - a cluster-admin ServiceAccount for running the bridge off-cluster
 #
 # Usage: royal-road/dev/seed-cluster.sh <kubeconfig>
@@ -21,6 +24,7 @@ if [ $# -lt 1 ] || [ ! -f "$1" ]; then
   exit 2
 fi
 export KUBECONFIG=$1
+dev_dir=$(dirname "${BASH_SOURCE[0]}")
 
 # openshift/api commit the console vendors (go.mod replace directive).
 OPENSHIFT_API_SHA=6ab113cb736829b0cb17174b9b26d355e4cda3a0
@@ -80,3 +84,9 @@ for ns in helm-a helm-b helm-c; do
 done
 
 echo "Helm release secrets: $(kubectl get secrets -A -l owner=helm --no-headers | wc -l)"
+
+kubectl apply -f "$dev_dir/demo-workloads.yaml"
+# kubectl apply cannot change the pod template of an existing Job, so the Job
+# is created only when it is missing.
+kubectl -n demo-workloads get job migrate >/dev/null 2>&1 ||
+  kubectl create -f "$dev_dir/demo-workloads-job.yaml"

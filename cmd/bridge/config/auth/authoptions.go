@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 
 	"github.com/coreos/pkg/flagutil"
 
@@ -42,6 +43,8 @@ type AuthOptions struct {
 
 	ExtraScopes flagutil.StringSliceFlag
 
+	BearerAuthorizedParties flagutil.StringSliceFlag
+
 	InactivityTimeoutSeconds int
 	LogoutRedirect           string
 }
@@ -62,6 +65,8 @@ type completedOptions struct {
 
 	ExtraScopes []string
 
+	BearerAuthorizedParties []string
+
 	InactivityTimeoutSeconds int
 	LogoutRedirectURL        *url.URL
 }
@@ -81,6 +86,7 @@ func (c *AuthOptions) AddFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.StaticUserBearerToken, "k8s-auth-bearer-token", "", "DEV ONLY. Static user token to be used when authentication is disabled. Can only be used with --user-auth=\"disabled\".")
 
 	fs.Var(&c.ExtraScopes, "user-auth-oidc-token-scopes", "Comma-separated list of extra scopes to request ID tokens with")
+	fs.Var(&c.BearerAuthorizedParties, "user-auth-oidc-bearer-authorized-parties", "Comma-separated list of OIDC client IDs (the azp claim) whose ID tokens are accepted in an Authorization: Bearer header. Requires --user-auth=oidc. Empty disables bearer authentication.")
 
 	fs.IntVar(&c.InactivityTimeoutSeconds, "inactivity-timeout", 0, "Number of seconds, after which user will be logged out if inactive. Ignored if less than 300 seconds (5 minutes).")
 	fs.StringVar(&c.LogoutRedirect, "user-auth-logout-redirect", "", "Optional redirect URL on logout needed for some single sign-on identity providers.")
@@ -115,6 +121,16 @@ func (c *AuthOptions) Complete() (*CompletedOptions, error) {
 		c.InactivityTimeoutSeconds = 0
 	}
 
+	// flagutil.StringSliceFlag splits on commas only, so "a, b" yields " b" and
+	// an empty value yields one empty entry.
+	var bearerAuthorizedParties []string
+	for _, authorizedParty := range c.BearerAuthorizedParties {
+		if authorizedParty = strings.TrimSpace(authorizedParty); authorizedParty != "" {
+			bearerAuthorizedParties = append(bearerAuthorizedParties, authorizedParty)
+		}
+	}
+	c.BearerAuthorizedParties = bearerAuthorizedParties
+
 	if errs := c.Validate(); len(errs) > 0 {
 		return nil, utilerrors.NewAggregate(errs)
 	}
@@ -124,6 +140,7 @@ func (c *AuthOptions) Complete() (*CompletedOptions, error) {
 		ClientID:                 c.ClientID,
 		ClientSecret:             c.ClientSecret,
 		ExtraScopes:              c.ExtraScopes,
+		BearerAuthorizedParties:  c.BearerAuthorizedParties,
 		CAFilePath:               c.CAFilePath,
 		InactivityTimeoutSeconds: c.InactivityTimeoutSeconds,
 		OCLoginCommand:           c.OCLoginCommand,
@@ -212,6 +229,10 @@ func (c *AuthOptions) Validate() []error {
 		}
 	}
 
+	if len(c.BearerAuthorizedParties) > 0 && c.AuthType != flagvalues.AuthTypeOIDC {
+		errs = append(errs, flags.NewInvalidFlagError("user-auth-oidc-bearer-authorized-parties", "can only be used with --user-auth=\"oidc\""))
+	}
+
 	return errs
 }
 
@@ -243,6 +264,19 @@ func (c *completedOptions) ApplyTo(
 
 	if err != nil {
 		return err
+	}
+
+	if len(c.BearerAuthorizedParties) > 0 {
+		oauth2Authenticator, ok := srv.Authenticator.(*oauth2.OAuth2Authenticator)
+		if !ok {
+			return fmt.Errorf("bearer authentication requires an OAuth2 authenticator, got %T", srv.Authenticator)
+		}
+
+		bearerAuthenticator, err := oauth2.NewBearerAuthenticator(oauth2Authenticator, c.BearerAuthorizedParties)
+		if err != nil {
+			return err
+		}
+		srv.BearerAuthenticator = bearerAuthenticator
 	}
 
 	allBaseURLs := append([]*url.URL{srv.BaseURL}, srv.AdditionalBaseURLs...)

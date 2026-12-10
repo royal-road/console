@@ -402,6 +402,13 @@ after that.
 - Rollback: remove `BRIDGE_SESSION_SECRET_NAMESPACE`. Users sign in once more.
   Then delete the `console-sessions` namespace.
 
+## Native app sign-in
+
+The native app, in the `royal-road/console-app` repository, signs the user in
+at Dex itself and sends the ID token to the bridge in an `Authorization: Bearer`
+header. See [`native-app.md`](native-app.md) for the Dex client it needs, the
+bridge variable that accepts its tokens, production checks and rollback.
+
 ## Recording rules
 
 Apply `monitoring/console-recording-rules.yaml`, a VMRule. Replace
