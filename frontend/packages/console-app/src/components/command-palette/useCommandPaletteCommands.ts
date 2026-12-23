@@ -19,16 +19,19 @@ import { useConsoleSelector } from '@console/shared/src/hooks/useConsoleSelector
 import { useMountedNamespaceBar } from './mounted-namespace-bar';
 import { buildNamespaceCommands } from './namespace-commands';
 import { buildPageCommands } from './page-commands';
+import { readSessionItem, useRecentCommands } from './recent-commands';
 import { buildResourceCommands } from './resource-commands';
-import type { CommandPaletteCommand } from './types';
+import type { CommandPaletteCommand, CommandPaletteScope } from './types';
 
 type CommandPaletteCommands = {
   commands: CommandPaletteCommand[];
+  recentCommands: CommandPaletteCommand[];
   isProjects: boolean;
 };
 
 export const useCommandPaletteCommands = (
   perspectives: LoadedExtension<Perspective>[],
+  scope: CommandPaletteScope,
 ): CommandPaletteCommands => {
   const { t } = useTranslation('console-app');
   const [activePerspective] = useActivePerspective();
@@ -64,25 +67,29 @@ export const useCommandPaletteCommands = (
         perspectives: perspectiveProperties,
         activePerspective,
         activeNamespace,
-        lastNamespace: sessionStorage.getItem(LAST_NAMESPACE_NAME_LOCAL_STORAGE_KEY),
+        lastNamespace: readSessionItem(LAST_NAMESPACE_NAME_LOCAL_STORAGE_KEY),
         models,
         t,
       }),
     [navExtensions, perspectiveProperties, activePerspective, activeNamespace, models, t],
   );
 
+  // Sidebar pages stand in for their resource types only when pages are included.
+  const resourcesOnly = scope === 'resource';
   const resourceCommands = useMemo(
     () =>
       buildResourceCommands({
         models: Object.values(models),
         groupVersionMap,
-        navModels: pageCommands.flatMap((command) =>
-          command.perspective === activePerspective && command.navModel ? [command.navModel] : [],
-        ),
+        navModels: resourcesOnly
+          ? []
+          : pageCommands.flatMap(({ perspective, navModel }) =>
+              perspective === activePerspective && navModel ? [navModel] : [],
+            ),
         activeNamespace,
         t,
       }),
-    [models, groupVersionMap, pageCommands, activePerspective, activeNamespace, t],
+    [models, groupVersionMap, resourcesOnly, pageCommands, activePerspective, activeNamespace, t],
   );
 
   const namespaceCommands = useMemo(
@@ -103,5 +110,7 @@ export const useCommandPaletteCommands = (
     [pageCommands, resourceCommands, namespaceCommands],
   );
 
-  return { commands, isProjects };
+  const recentCommands = useRecentCommands(commands, activeNamespace);
+
+  return { commands, recentCommands, isProjects };
 };

@@ -1,4 +1,4 @@
-import type { FC } from 'react';
+import type { FC, MouseEvent } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Tooltip } from '@patternfly/react-core';
 import { RhUiSearchIcon } from '@patternfly/react-icons';
@@ -9,6 +9,7 @@ import {
   isMacUserAgent,
 } from './command-palette-shortcut';
 import { CommandPaletteModal } from './CommandPaletteModal';
+import { useTrackCommandVisits } from './recent-commands';
 
 const isAnotherModalOpen = (): boolean =>
   Array.from(document.querySelectorAll('[aria-modal="true"]')).some(
@@ -19,8 +20,13 @@ export const CommandPalette: FC = () => {
   const { t } = useTranslation('console-app');
   const [isOpen, setIsOpen] = useState(false);
   const isMac = isMacUserAgent(window.navigator.userAgent);
+  useTrackCommandVisits();
 
-  const open = useCallback(() => setIsOpen(true), []);
+  const open = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    // WebKit doesn't focus a clicked button, so give the modal a target to restore.
+    event.currentTarget.focus({ preventScroll: true });
+    setIsOpen(true);
+  }, []);
 
   const close = useCallback(() => setIsOpen(false), []);
 

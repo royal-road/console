@@ -67,6 +67,23 @@ describe('searchCommands', () => {
     },
   );
 
+  it('should keep the full active sidebar in Pages until a search starts', () => {
+    const overview = page('Overview');
+    const topology = page('Topology', 'dev');
+    const pages = Array.from({ length: MAX_RESULTS_PER_GROUP + 1 }, (_, index) =>
+      page(`Page ${index}`, 'dev'),
+    );
+    const commands = [overview, topology, ...pages];
+
+    expect(searchCommands(commands, '', 'dev', [topology], 'page')).toEqual([
+      { type: 'recent', commands: [topology] },
+      { type: 'page', commands: pages },
+    ]);
+    expect(searchCommands(commands, 'overview', 'dev', [], 'page')[0].commands[0]).toMatchObject(
+      overview,
+    );
+  });
+
   it('should rank exact title, exact alias, prefix, word-start, substring, alias or keyword prefix and fuzzy matches in that order', () => {
     const commands = [
       page('Public overview dashboard'),
@@ -178,11 +195,81 @@ describe('searchCommands', () => {
     ]);
   });
 
-  it('should show at most the group limit of results per group', () => {
-    const commands = Array.from({ length: MAX_RESULTS_PER_GROUP + 2 }, (_, index) =>
-      namespace(`team-${index}`),
-    );
+  it('should let a single scope use the combined result limit of all three groups', () => {
+    const commands = Array.from({ length: 30 }, (_, index) => namespace(`team-${index}`));
 
     expect(searchCommands(commands, 'team', 'admin')[0].commands).toHaveLength(8);
+    expect(searchCommands(commands, 'team', 'admin', [], 'namespace')[0].commands).toHaveLength(24);
+    expect(searchCommands(commands, '', 'admin', [], 'namespace')[0].commands).toHaveLength(24);
   });
+
+  it('should keep recent visits and suggestions in the chosen scope without duplicates', () => {
+    const monitor = resource('PodMonitors');
+    const checks = resource('PodHealthChecks');
+    const team = namespace('pod-team');
+    const commands = [team, page('Pods'), monitor, checks];
+
+    expect(searchCommands(commands, ' ', 'admin', [team, monitor], 'resource')).toEqual([
+      { type: 'recent', commands: [monitor] },
+      { type: 'resource', commands: [checks] },
+    ]);
+  });
+
+  it('should rank an exact acronym above a full group of prefix matches', () => {
+    const commands = [
+      ...Array.from({ length: MAX_RESULTS_PER_GROUP }, (_, i) => resource(`PM${i}`)),
+      resource('PodMonitors', { aliases: ['PM'] }),
+    ];
+
+    const [group] = searchCommands(commands, 'pm', 'admin');
+    expect(group.commands[0]).toMatchObject({
+      title: 'PodMonitors',
+      match: { text: 'PM', ranges: [[0, 2]] },
+    });
+  });
+
+  it('should put visits first without duplicating pages or changing the search order', () => {
+    const overview = page('Overview');
+    const search = page('Search');
+    const projects = resource('Projects');
+    const team = namespace('team');
+    const commands = [overview, search, projects, team];
+    const recent = [team, search, projects];
+
+    expect(searchCommands(commands, '  ', 'admin', recent)).toEqual([
+      { type: 'recent', commands: recent },
+      { type: 'page', commands: [overview] },
+    ]);
+    expect(searchCommands(commands, 'proj', 'admin', recent)).toEqual([
+      { type: 'resource', commands: [expect.objectContaining({ title: 'Projects' })] },
+    ]);
+  });
+
+  it.each([
+    { query: ' poD ', title: 'Pods', text: 'Pods', ranges: [[0, 3]] },
+    { query: 'pod', title: 'Tripod Pod', text: 'Tripod Pod', ranges: [[7, 10]] },
+    { query: 'sVc', title: 'Services', text: 'svc', ranges: [[0, 3]] },
+    { query: 'net', title: 'Services', text: 'Networking', ranges: [[0, 3]] },
+    {
+      query: 'pds',
+      title: 'Pods',
+      text: 'Pods',
+      ranges: [
+        [0, 1],
+        [2, 4],
+      ],
+    },
+    { query: '[a]', title: 'Jobs [A]', text: 'Jobs [A]', ranges: [[5, 8]] },
+  ])(
+    'should highlight the matching text for "$query" in $title',
+    ({ query, title, text, ranges }) => {
+      const command = page(title, 'admin', {
+        aliases: ['Pod', 'svc'],
+        keywords: ['Networking'],
+      });
+      const [group] = searchCommands([command], query, 'admin');
+
+      expect(group.commands[0].match).toEqual({ text, ranges });
+    },
+  );
 });

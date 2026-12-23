@@ -138,6 +138,7 @@ describe('useRunCommand', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+    sessionStorage.clear();
     window.history.replaceState(null, '', '/');
   });
 
@@ -158,6 +159,18 @@ describe('useRunCommand', () => {
     await chooseNamespace(user, 'blue');
 
     await waitFor(() => expect(window.location.pathname).toBe('/helm-releases/ns/blue'));
+  });
+
+  it('should offer to switch back to the previous namespace from recent visits', async () => {
+    const user = userEvent.setup();
+    renderAt('/k8s/ns/blue/pods', <NamespaceBar />);
+    await chooseNamespace(user, 'kube-system');
+
+    await user.keyboard('{Control>}k{/Control}');
+    expect(await screen.findByRole('group', { name: 'Recently visited' })).toBeVisible();
+    expect(screen.getByRole('option', { selected: true })).toHaveAccessibleName('blue, Namespace');
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(window.location.pathname).toBe('/k8s/ns/blue/pods'));
   });
 
   it('should stop calling the handler of a namespace bar that has unmounted', async () => {
