@@ -20,6 +20,7 @@ import {
   formatNamespacedRouteForResource,
 } from '@console/shared/src/utils/namespace';
 import { getSortedNavExtensions, isTopLevelNavItem, stripScopeFromPath } from '../nav/utils';
+import { pageCommandId } from './command-ids';
 import { getModelAliases, getModelKeywords, getModelPluralLabel } from './resource-commands';
 import type { CommandPaletteCommand } from './types';
 
@@ -111,7 +112,7 @@ const toPageCommands = (
     return [
       {
         type: 'page',
-        id: `page:${item.uid}`,
+        id: pageCommandId(item),
         title: item.properties.name,
         aliases: [],
         keywords: sectionKeywords,
@@ -133,7 +134,7 @@ const toPageCommands = (
   return [
     {
       type: 'page',
-      id: `page:${item.uid}`,
+      id: pageCommandId(item),
       title,
       aliases: model ? getModelAliases(model) : [],
       keywords: [...sectionKeywords, ...(model ? getModelKeywords(model) : [])],

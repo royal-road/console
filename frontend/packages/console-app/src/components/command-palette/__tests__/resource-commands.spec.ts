@@ -54,13 +54,13 @@ describe('buildResourceCommands', () => {
     );
   });
 
-  it('should translate the plural label, add the kind and short names as aliases and the plural and group as keywords', () => {
+  it('should translate the plural label and include the kind, acronym and short names as aliases', () => {
     const [command] = build([
       model({ labelPluralKey: 'public~Widgets', shortNames: ['wd', 'wdg'] }),
     ]);
 
     expect(command.title).toBe('t(public~Widgets)');
-    expect(command.aliases).toEqual(['Widget', 'wd', 'wdg']);
+    expect(command.aliases).toEqual(['Widget', 'X', 'wd', 'wdg']);
     expect(command.keywords).toEqual(['widgets', 'example.com']);
   });
 

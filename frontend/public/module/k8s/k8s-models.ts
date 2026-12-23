@@ -110,6 +110,9 @@ export const modelForGroupKind = (group: string, kind: string): K8sKind => {
  */
 export const allModels = getK8sModels;
 
+export const modelForLegacyPlural = (plural: string): K8sKind | undefined =>
+  allModels().find((model) => model.plural === plural && (!model.crd || model.legacyPluralURL));
+
 /**
  * Use this hook to find the model for resources using only group and plural
  */

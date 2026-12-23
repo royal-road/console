@@ -32,7 +32,16 @@ export type CommandPaletteCommand =
 
 export type CommandPaletteCommandType = CommandPaletteCommand['type'];
 
+export type CommandPaletteScope = 'all' | CommandPaletteCommandType;
+
+export type CommandMatch = {
+  text: string;
+  ranges: [number, number][];
+};
+
+export type CommandPaletteResult = CommandPaletteCommand & { match?: CommandMatch };
+
 export type CommandPaletteGroup = {
-  type: CommandPaletteCommandType;
-  commands: CommandPaletteCommand[];
+  type: 'recent' | CommandPaletteCommandType;
+  commands: CommandPaletteResult[];
 };

@@ -2,6 +2,7 @@ import { connect } from 'react-redux';
 import { getK8sModel } from '@console/dynamic-plugin-sdk/src/utils/k8s/hooks/useK8sModel';
 import type { K8sKind, K8sResourceKindReference, GroupVersionKind } from './module/k8s';
 import { isGroupVersionKind, allModels, getGroupVersionKind } from './module/k8s';
+import { modelForLegacyPlural } from './module/k8s/k8s-models';
 import type { RootState } from './redux';
 
 export const connectToModel = connect(
@@ -50,9 +51,7 @@ export const connectToPlural = connect(
         kindObj = getK8sModel(k8s, plural);
       }
     } else {
-      kindObj = allModels().find(
-        (model) => model.plural === plural && (!model.crd || model.legacyPluralURL),
-      );
+      kindObj = modelForLegacyPlural(plural);
     }
 
     const modelRef = isGroupVersionKind(plural) ? plural : kindObj?.kind;

@@ -4,8 +4,10 @@ import type {
   ExtensionK8sGroupModel,
   K8sModel,
 } from '@console/dynamic-plugin-sdk/src/api/common-types';
+import { kindToAbbr } from '@console/internal/module/k8s/get-resources';
 import { referenceForModel } from '@console/internal/module/k8s/k8s';
 import { formatNamespacedRouteForResource } from '@console/shared/src/utils/namespace';
+import { resourceCommandId } from './command-ids';
 import type { CommandPaletteCommand } from './types';
 
 type GroupVersionMap = DiscoveryResources['groupVersionMap'];
@@ -51,8 +53,11 @@ const isSameGroupKind = (model: K8sModel, navModel: ExtensionK8sGroupModel): boo
 export const getModelPluralLabel = (model: K8sModel, t: TFunction): string =>
   model.labelPluralKey ? t(model.labelPluralKey) : model.labelPlural;
 
+export const getModelAbbreviation = (model: K8sModel): string =>
+  model.abbr || kindToAbbr(model.kind);
+
 export const getModelAliases = (model: K8sModel): string[] =>
-  [model.kind, ...(model.shortNames ?? [])].filter(Boolean);
+  [model.kind, getModelAbbreviation(model), ...(model.shortNames ?? [])].filter(Boolean);
 
 export const getModelKeywords = (model: K8sModel): string[] =>
   [model.plural, model.apiGroup].filter(Boolean);
@@ -79,7 +84,7 @@ export const buildResourceCommands = ({
 
       return {
         type: 'resource',
-        id: `resource:${reference}`,
+        id: resourceCommandId(reference),
         title: getModelPluralLabel(model, t),
         aliases: getModelAliases(model),
         keywords: getModelKeywords(model),

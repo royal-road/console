@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next';
 import { ALL_NAMESPACES_KEY } from '@console/dynamic-plugin-sdk/src/constants';
 import type { K8sResourceCommon } from '@console/dynamic-plugin-sdk/src/extensions/console-types';
+import { namespaceCommandId } from './command-ids';
 import type { CommandPaletteCommand } from './types';
 
 type NamespaceCommand = Extract<CommandPaletteCommand, { type: 'namespace' }>;
@@ -14,7 +15,7 @@ type NamespaceCommandOptions = {
 
 const toNamespaceCommand = (namespace: string, title: string): NamespaceCommand => ({
   type: 'namespace',
-  id: `namespace:${namespace}`,
+  id: namespaceCommandId(namespace),
   title,
   aliases: [],
   keywords: [],

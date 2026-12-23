@@ -166,11 +166,11 @@ describe('buildPageCommands', () => {
     ];
 
     expect(build(navExtensions, { activePerspective: 'dev' }).map((command) => command.id)).toEqual(
-      ['page:uid-dev-search', 'page:uid-dev-builds'],
+      ['page:test-plugin:dev:dev-search', 'page:test-plugin:dev:dev-builds'],
     );
   });
 
-  it('should add the kind and short names as aliases and the section and plural as keywords', () => {
+  it('should add the kind, acronym and short names as aliases on resource pages', () => {
     const navExtensions = [
       section({ id: 'workloads', name: 'Workloads' }),
       resourceNs({
@@ -183,7 +183,7 @@ describe('buildPageCommands', () => {
 
     const [command] = build(navExtensions);
 
-    expect(command.aliases).toEqual(['Pod', 'po']);
+    expect(command.aliases).toEqual(['Pod', 'P', 'po']);
     expect(command.keywords).toEqual(['Workloads', 'pods']);
   });
 });
